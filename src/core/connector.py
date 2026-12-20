@@ -371,7 +371,7 @@ class ConnectorClient:
             # Store quality independently: unavailable domains retain their last data,
             # and partial observations must never be mistaken for complete snapshots.
             changed_sections["sync_quality"]={
-                "session":sid,"heartbeat_at":s["heartbeat_at"],"resource_at":s["resource_at"],
+                "session":sid,"game_version":s["game_version"],"heartbeat_at":s["heartbeat_at"],"resource_at":s["resource_at"],
                 "resource_fields":[k for k,v in s["resources"].items() if v is not None],
                 "sections":{n:{"status":v["status"],"sampled_at":v["sampled_at"]} for n,v in s["sections"].items()}}
             resource_new=self.resource_stamp is None or s["resource_at"]>self.resource_stamp

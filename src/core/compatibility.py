@@ -274,6 +274,15 @@ class CompatibilityCache:
         with self.reference.read() as p:
             return [json.loads(row[5]) for row in p.native_records(category,str(identity)) if row[5]]
 
+    def store_derived(self,kind,key,payload,generation):
+        """Atomically store a static projection under the current generation."""
+        with self.db.transaction() as conn:
+            if self._check(conn)!=generation:raise ValueError("Reference generation changed")
+            inserted=conn.execute("INSERT OR IGNORE INTO reference_cache VALUES (?,?,?)",
+                                  (kind,str(key),encode(payload))).rowcount
+            if inserted:conn.execute("UPDATE reference_generation SET row_count=row_count+1 WHERE singleton=1")
+        return payload
+
     def shell_contexts(self, tank):
         """Lazy generation-scoped exact turret/gun ammunition observations.
 

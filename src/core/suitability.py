@@ -206,6 +206,7 @@ class Suitability:
         self.cache=cache;self.db=cache.db;self.profiles=Profiles(self.db)
         self.configured_provider=configured_provider
         self._model=None
+        self._setup_refs={}
     def generation(self):return self.cache.identity()
     def available(self,mode):return mode=="Upgraded" or mode=="Fully Configured" and self.configured_provider is not None
     def model(self):
@@ -254,6 +255,30 @@ class Suitability:
             if digest(current)!=digest(p):raise ValueError("Profile changed during calculation")
             conn.execute("INSERT OR REPLACE INTO suitability_scores VALUES (?,?,?,?)",(profile_id,mode,identity,encode(result)))
         return result
+    def module_options(self,tank_id,profile_id):
+        """Reuse the same unfiltered peer methodology for alternative module
+        configurations. Cached by immutable reference generation/profile digest.
+        """
+        p=self.profiles.get(profile_id);generation=self.generation()
+        vehicles,configs=self.model();v=vehicles.get(tank_id)
+        if v is None or is_arty(v)!=(p["role"]=="Artillery Support"):return []
+        k=(generation,profile_id,digest(p))
+        if k not in self._setup_refs:
+            peers={i:r for i,r in vehicles.items() if r["researchable"] and is_arty(r)==is_arty(v)}
+            stock={i:next((c for c in configs.get(i,[]) if c.get("stock")),None) for i in peers}
+            base=references(peers,stock)
+            reps={i:best(r,configs.get(i,[]),base,p)[1] for i,r in peers.items()}
+            ref=references(peers,reps) if base else {}
+            self._setup_refs={key:value for key,value in self._setup_refs.items() if key[0]==generation and key[1]!=profile_id}
+            self._setup_refs[k]=ref
+        ref=self._setup_refs[k]
+        results=[]
+        for candidate in configs.get(tank_id,[]):
+            potential=score(v,candidate,ref,p)
+            if potential and potential["coverage"]>=MIN_COVERAGE:
+                results.append({**potential,"attrs":candidate["attrs"],"stock":candidate["stock"],"native_row":candidate.get("native_row")})
+        return sorted(results,key=lambda r:(-r["score"],-r["coverage"],signature(r["modules"]) or ()))
+
     def top(self,profile_id,mode,tiers,nation=None):
         if not tiers or any(type(t) is not int or not 1<=t<=11 for t in tiers):raise ValueError("Select at least one tier")
         return [r for r in self.all_scores(profile_id,mode) if r["researchable"] and r["tier"] in tiers and (nation in (None,"all") or r["nation"]==nation)][:5]

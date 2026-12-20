@@ -12,6 +12,8 @@ from ..core.foundation import (DEFAULTS, MAX_NUMBER, POLICIES, ROLES, VERSION,
                                 PRIORITY_SECONDS, GENERAL_SECONDS, rules)
 from ..core.playstyles import Profiles, DEFAULT_PROFILES, LABELS, key, digest
 from ..core.suitability import Suitability
+from ..core.configuration import SetupService
+from ..core.affordability import AccountEvidence
 from .widgets import STYLE, SearchDropdown, label, panel, scroll_page
 
 PAGES = ("Progress", "Research Path", "Calculator", "Tank Setup", "Settings")
@@ -37,6 +39,14 @@ class Window(QMainWindow):
         self.controls = {}
         self.reference_cache = None
         self.scorer = None
+        self.setup_service = None
+        self.setup_future = None
+        self.setup_epoch = 0
+        self.setup_watch = []
+        self.setup_last = None
+        self.setup_timer = QTimer(self)
+        self.setup_timer.setInterval(100)
+        self.setup_timer.timeout.connect(self.finish_setup)
         self.profile_store = Profiles(settings.db)
         self.score_executor = ThreadPoolExecutor(max_workers=1)
         self.score_future = None
@@ -123,7 +133,7 @@ class Window(QMainWindow):
         # Section 08 supplies the first outstanding step in the persisted route.
         step=route[0] if isinstance(route,list) and route and isinstance(route[0],dict) else {}
         ids=[x for x in (step.get("tank_id"),target.get("tank_id"),self.setup_tank.current_data()) if type(x) is int and 0<x<=0xffffffff]
-        c.set_priority(tank_ids=ids,crew_ids=c.priority["crew_ids"],item_ids=c.priority["item_ids"],watch_roster=c.priority["watch_roster"])
+        c.set_priority(tank_ids=ids,crew_ids=c.priority["crew_ids"],item_ids=self.setup_watch[:64],watch_roster=c.priority["watch_roster"])
 
     def render_connector(self):
         c=self.connector
@@ -193,6 +203,7 @@ class Window(QMainWindow):
             if self.rendered_account_key is not None:
                 self.rendered_account_key=None
                 self.invalidate_calculation()
+                self.invalidate_setup()
             self.statusBar().showMessage(self.settings.warning or "No saved account • live sync not available")
             self.account_header.setText("Account: unavailable\nRegion: —")
             self.connection_header.setText("Offline\nLast sync: never")
@@ -202,6 +213,7 @@ class Window(QMainWindow):
         if self.rendered_account_key != state["account_key"]:
             self.rendered_account_key=state["account_key"]
             self.invalidate_calculation()
+            self.invalidate_setup()
             self.setup_tank.set_current_data(None)
         self.account_header.setText(f"{state['username'] or 'Unknown username'}\nRegion: {state['region'].upper()}")
         stamp = datetime.fromtimestamp(state["last_sync"], timezone.utc).strftime("%d %b %Y %H:%M UTC")
@@ -223,10 +235,13 @@ class Window(QMainWindow):
             self.objective.setText("Target confirmed; route generation pending." if progression["target"].get("status")=="pending_route" else "Saved progression loaded. Objective engine unavailable.")
             self.route_steps.setText("Saved route loaded. Research path engine unavailable.")
             self.recommendations.setText("Saved advice retained; recommendation engine unavailable.")
+        self.refresh_setup_evidence(state)
 
     def set_reference(self, cache, note):
         self.reference_cache = cache
         self.scorer = Suitability(cache) if cache is not None and hasattr(cache,"identity") else None
+        self.setup_service = SetupService(cache,self.scorer) if self.scorer else None
+        self.invalidate_setup()
         self.invalidate_calculation()
         if cache is None:
             self.reference_status.setText(note)
@@ -282,6 +297,7 @@ class Window(QMainWindow):
         if self.setup_tank.current_data() is None:
             self.setup_tank.set_current_data(None)
         self.setup_tank.setEnabled(ready and bool(vehicles))
+        self.update_setup_controls()
 
     def clear_account_view(self):
         self.progress_tank.setText("Current tank: unavailable")
@@ -291,7 +307,6 @@ class Window(QMainWindow):
         self.recommendations.setText("Account and configuration data unavailable.")
         self.route_totals.setText("Estimated XP: —   |   Estimated credits: —")
         self.route_steps.setText("No active progression route.")
-        self.setup_results.setText("No setup calculated.")
 
     def navigate(self, page):
         self.stack.setCurrentWidget(self.pages[page])
@@ -539,6 +554,7 @@ class Window(QMainWindow):
             groups[self.profile_group.currentText()]={name:spin.value() for name,spin in self.profile_spins.items()}
             self.profile_store.save(profile,groups)
             self.invalidate_calculation()
+            self.recalculate_setup()
             self.profile_current=self.profile_store.get(profile)
             self.profile_message.setText("Profile group saved.")
         except (ValueError,KeyError,sqlite3.Error):self.profile_message.setText("Profile not saved. Check weights and storage.")
@@ -546,7 +562,7 @@ class Window(QMainWindow):
     def reset_profile(self):
         try:
             self.profile_store.reset(key(self.profile_picker.currentText()))
-            self.invalidate_calculation();self.load_profile_groups()
+            self.invalidate_calculation();self.recalculate_setup();self.load_profile_groups()
             self.profile_message.setText("Selected sub-role restored to agreed defaults.")
         except (ValueError,KeyError,sqlite3.Error):self.profile_message.setText("Restore failed; stored weights retained.")
 
@@ -578,8 +594,13 @@ class Window(QMainWindow):
         form.addRow("Setup mode", self.setup_mode)
         body.addLayout(form)
         self.configure = unavailable_button("Calculate setup")
+        self.configure.clicked.connect(self.start_setup)
+        self.setup_tank.selectionChanged.connect(lambda *_:self.invalidate_setup())
+        self.setup_role.currentTextChanged.connect(lambda *_:self.recalculate_setup())
+        self.setup_subrole.currentTextChanged.connect(lambda *_:self.recalculate_setup())
+        self.setup_mode.currentTextChanged.connect(lambda *_:self.recalculate_setup())
         body.addWidget(self.configure)
-        body.addWidget(label("Recommendations and affordability require tank and account data.", "muted"))
+        body.addWidget(label("Best is an independent ideal preview. Available uses saved/live stock, prices and protected resources; no game changes are made.", "muted"))
         layout.addWidget(box)
         box, body = panel("Configuration")
         self.setup_results = label("No setup calculated.", "muted")
@@ -587,6 +608,90 @@ class Window(QMainWindow):
         layout.addWidget(box)
         layout.addStretch()
         return page
+
+    def update_setup_controls(self):
+        if hasattr(self,"configure"):
+            self.configure.setEnabled(self.setup_service is not None and self.setup_tank.current_data() is not None and self.setup_future is None)
+
+    def invalidate_setup(self):
+        if not hasattr(self,"setup_results"):return
+        self.setup_epoch+=1
+        self.setup_last=None
+        self.setup_watch=[]
+        self.setup_results.setText("No setup calculated.")
+        self.update_setup_controls()
+
+    def recalculate_setup(self):
+        if not hasattr(self,"setup_results"):return
+        had_result=self.setup_last is not None
+        self.invalidate_setup()
+        if had_result:QTimer.singleShot(0,self.start_setup)
+
+    def setup_evidence(self,state):
+        if not self.setup_service:return None
+        e=AccountEvidence(state,self.reference_cache.reference.active["game_version"])
+        return (e.live,e.resources(),e.vehicle(self.setup_tank.current_data()),e.section("depot"),
+                e.section("research"),e.section("priority_prices"),(state or {}).get("progression"))
+
+    def refresh_setup_evidence(self,state):
+        if self.setup_last is not None and self.setup_mode.currentText()=="Available":
+            if self.setup_evidence(state)!=self.setup_last and self.setup_future is None and self.configure.isEnabled():
+                self.start_setup()
+
+    def start_setup(self):
+        if not self.configure.isEnabled():return
+        state=self.accounts.view() if self.accounts else None
+        self.setup_last=self.setup_evidence(state)
+        self.setup_job=(self.setup_epoch,self.setup_tank.current_data())
+        self.setup_results.setText("Calculating documented setup and costs…")
+        self.setup_future=self.score_executor.submit(self.setup_service.calculate,self.setup_job[1],
+            self.setup_subrole.currentText(),self.setup_mode.currentText(),dict(self.settings.values),state)
+        self.update_setup_controls()
+        self.setup_timer.start()
+
+    def finish_setup(self):
+        future=self.setup_future
+        if future is None or not future.done():return
+        self.setup_future=None
+        self.setup_timer.stop()
+        self.update_setup_controls()
+        if self.setup_job!=(self.setup_epoch,self.setup_tank.current_data()):return
+        try:r=future.result()
+        except (ValueError,KeyError,TypeError,sqlite3.Error,OSError):
+            self.logger.warning("SETUP_CALCULATION_UNAVAILABLE",exc_info=True)
+            self.setup_results.setText("Setup unavailable for this tank or role; choose another role or check database.")
+            return
+        def coins(value):
+            if value is None:return "unknown"
+            return ", ".join(f"{v:,} { {'crystal':'bonds'}.get(k,k) }" for k,v in value.items()) or "0"
+        lines=[f"{r['tank']['name']} — {r['subrole']} ({r['mode']})",
+               f"Module preview: {r['score']:.1f}% | evidence coverage {r['coverage']:.0f}%",
+               "Historical stock fitting" if r["stock_fit"] else "Upgraded fitting: new equipment compatibility unverified",
+               "Full-loadout credit buffer: "+("unknown" if r["buffer"] is None else f"{r['buffer']:,}")+" ("+r["buffer_quality"]+")"]
+        if r["priced"]:
+            p=r["priced"]
+            lines += ["Basket affordability: "+({True:"within permitted balances",False:"not affordable",None:"not established"}[p["affordable"]])+" ("+p["quality"]+")",
+                      "Known purchase total: "+coins(p["total"]),
+                      "Protected buffer: "+coins(None if p["limits"]["buffer"] is None else {"credits":p["limits"]["buffer"]}),
+                      "Immediate objective reserve: "+coins(None if p["limits"]["objective_reserved"] is None else {"credits":p["limits"]["objective_reserved"]})]
+            for row in p["rows"]:
+                lines.append(f"{row['category']} — {row['name']} ×{row['count']} | mounted {row['mounted']}, included {row['included']}, depot {row['depot']}, buy {row['purchase']} | {coins(row['cost'])} ({row['price_source']})")
+            lines.extend(p["blocked"]+p["unknown"])
+        else:
+            for item in r["items"]:
+                category=item["category"]
+                if "slot" in item:category+=f" slot {item['slot']+1}"
+                cats=", ".join(item.get("slot_categories",[]))
+                lines.append(f"{category} — {item['name']} ×{item['count']}"+(f" | {cats} slot" if cats else ""))
+        for slot,categories in r.get("slot_suggestions",[]):
+            lines.append(f"Slot {slot+1}: candidate specialisation {', '.join(categories)} (unlock and price unverified)")
+        lines.extend(r["notes"])
+        if not r["complete"]:lines.append("Partial setup: complete compatibility/loadout not established.")
+        self.setup_results.setText("\n".join(lines))
+        self.logger.info("SETUP_CALCULATED tank=%s mode=%s complete=%s",r["tank"]["id"],r["mode"],r["complete"])
+        self.setup_watch=r["watch_ids"]
+        self.refresh_connector_priority()
+        if self.accounts:self.refresh_setup_evidence(self.accounts.view())
 
     def settings_page(self):
         page, layout = scroll_page()
@@ -705,6 +810,7 @@ class Window(QMainWindow):
             self.logger.warning("SETTINGS_SAVE_FAILED")
         self.populate_controls()
         self.refresh_rules()
+        self.recalculate_setup()
 
     def refresh_rules(self):
         self.rules_view.setPlainText("\n\n".join(title + "\n" + text for title, text in rules(self.settings.values)))
@@ -733,5 +839,6 @@ class Window(QMainWindow):
         except (OSError, ValueError, sqlite3.Error):
             self.logger.warning("WINDOW_STATE_NOT_SAVED")
         self.score_timer.stop()
+        self.setup_timer.stop()
         self.score_executor.shutdown(wait=False,cancel_futures=True)
         super().closeEvent(event)
