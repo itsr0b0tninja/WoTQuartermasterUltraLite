@@ -43,6 +43,8 @@ class Window(QMainWindow):
         self.setup_future = None
         self.setup_epoch = 0
         self.setup_watch = []
+        self.setup_crew_watch=[];self.progress_crew_watch=[];self.crew_roster_watch=False;self.setup_roster_watch=False
+        self.progress_crew_token=None;self.progress_crew_plan=None
         self.setup_last = None
         self.setup_timer = QTimer(self)
         self.setup_timer.setInterval(100)
@@ -133,7 +135,15 @@ class Window(QMainWindow):
         # Section 08 supplies the first outstanding step in the persisted route.
         step=route[0] if isinstance(route,list) and route and isinstance(route[0],dict) else {}
         ids=[x for x in (step.get("tank_id"),target.get("tank_id"),self.setup_tank.current_data()) if type(x) is int and 0<x<=0xffffffff]
-        c.set_priority(tank_ids=ids,crew_ids=c.priority["crew_ids"],item_ids=self.setup_watch[:64],watch_roster=c.priority["watch_roster"])
+        crew=list(dict.fromkeys(self.progress_crew_watch+self.setup_crew_watch))[:32]
+        # Roster changes are detected on the priority cadence; request newly
+        # observed IDs as well as named recommendations, bounded to 32.
+        if self.crew_roster_watch or self.setup_roster_watch:
+            e=AccountEvidence(state,self.reference_cache.reference.active["game_version"] if self.reference_cache and hasattr(self.reference_cache,"reference") else None)
+            pr=e.section("priority_crew") or {};general=e.section("crew") or {}
+            known=set((general.get("members") or {}))
+            crew=list(dict.fromkeys(crew+[i for i in pr.get("roster_ids") or [] if str(i) not in known]))[:32]
+        c.set_priority(tank_ids=ids,crew_ids=crew,item_ids=self.setup_watch[:64],watch_roster=self.crew_roster_watch or self.setup_roster_watch)
 
     def render_connector(self):
         c=self.connector
@@ -235,6 +245,7 @@ class Window(QMainWindow):
             self.objective.setText("Target confirmed; route generation pending." if progression["target"].get("status")=="pending_route" else "Saved progression loaded. Objective engine unavailable.")
             self.route_steps.setText("Saved route loaded. Research path engine unavailable.")
             self.recommendations.setText("Saved advice retained; recommendation engine unavailable.")
+        self.refresh_progress_crew(state)
         self.refresh_setup_evidence(state)
 
     def set_reference(self, cache, note):
@@ -268,6 +279,7 @@ class Window(QMainWindow):
         self.calc_tank.setEnabled(bool(candidates))
         self.refresh_setup_tanks()
         self.update_calculator_controls()
+        if self.accounts:self.refresh_progress_crew(self.accounts.view())
 
     @staticmethod
     def tank_options(vehicles):
@@ -307,6 +319,8 @@ class Window(QMainWindow):
         self.recommendations.setText("Account and configuration data unavailable.")
         self.route_totals.setText("Estimated XP: —   |   Estimated credits: —")
         self.route_steps.setText("No active progression route.")
+        if hasattr(self,"route_crew"):self.route_crew.setText("")
+        self.progress_crew_watch=[];self.crew_roster_watch=False
 
     def navigate(self, page):
         self.stack.setCurrentWidget(self.pages[page])
@@ -344,6 +358,7 @@ class Window(QMainWindow):
         body.addWidget(self.route_totals)
         self.route_steps = label("No active progression route.", "muted")
         body.addWidget(self.route_steps)
+        self.route_crew=label("", "muted");body.addWidget(self.route_crew)
         layout.addWidget(box)
         layout.addStretch()
         return page
@@ -617,7 +632,7 @@ class Window(QMainWindow):
         if not hasattr(self,"setup_results"):return
         self.setup_epoch+=1
         self.setup_last=None
-        self.setup_watch=[]
+        self.setup_watch=[];self.setup_crew_watch=[];self.setup_roster_watch=False
         self.setup_results.setText("No setup calculated.")
         self.update_setup_controls()
 
@@ -627,14 +642,66 @@ class Window(QMainWindow):
         self.invalidate_setup()
         if had_result:QTimer.singleShot(0,self.start_setup)
 
+    @staticmethod
+    def crew_lines(plan,show_books=False):
+        if not plan or not plan.get("members"):return ["Crew: documented seat layout unavailable"] if plan else []
+        lines=["Crew — "+plan["tank_name"]+" / "+plan["subrole"]+(" (live)" if plan.get("status")=="live" else " (cached or ideal preview)")]
+        for member in plan["members"]:
+            name=member["name"] or ("Recruit" if member["origin"]=="recruit" else "Unassigned / unverified")
+            lines.append(f"Seat {member['slot']+1}: {member['role']} — {name} ({member['origin']})"+(" | retraining required" if member["retrain"] else ""))
+            for q in member.get("training_options",[]):
+                lines.append(f"  Training option: {q['credits']:,} credits + {q['gold']:,} gold ({q['quality']}; check qualification/affordability)")
+            for group in member["perks"]:
+                rows=group["selected"]+group["recommended"]
+                lines.append("  "+group["role"]+(" (bonus)" if group["bonus"] else "")+": "+", ".join(p["name"]+" ["+p["status"]+(" "+str(p["level"])+"%" if p["level"] is not None else "")+"]" for p in rows))
+                if group["alternatives"]:lines.append("  Alternatives beyond observed slots: "+", ".join(p["name"] for p in group["alternatives"]))
+        if show_books:
+            for b in plan.get("books",[]):
+                lines.append(f"Book candidate: {b['name']} ×{b['stock']} | {b['xp']:,} XP per recipient | {', '.join(b['names'])}")
+            if plan.get("books"):lines.append("Book alternatives share stock; confirm eligibility in game before use.")
+        return lines
+
+    def refresh_progress_crew(self,state):
+        if not state or not self.setup_service or not hasattr(self.setup_service,"crew") or not state.get("progression"):
+            self.progress_crew_watch=[];self.crew_roster_watch=False;self.progress_crew_token=None;self.progress_crew_plan=None
+            return
+        progress=state["progression"];t=progress["target"];tid=t.get("tank_id");sub=t.get("subrole")
+        if not tid or not sub:return
+        route=progress.get("route") or []
+        source=next((x.get("crew_source_tank_id",x.get("tank_id")) for x in route if isinstance(x,dict) and type(x.get("crew_source_tank_id",x.get("tank_id"))) is int),tid)
+        try:
+            e=AccountEvidence(state,self.reference_cache.reference.active["game_version"])
+            token=(state["account_key"],tid,sub,t.get("crew_binding"),source,self.settings.values["crew_movement"],e.live,e.vehicle(source),e.vehicle(tid),e.section("priority_crew"),e.section("crew"),e.section("barracks"),e.section("other_resources"))
+            if token!=self.progress_crew_token:
+                plan=self.setup_service.crew.plan(source,sub,state,self.settings.values,target=tid,target_subrole=sub,designated=t.get("crew_binding"),progression=True)
+                self.progress_crew_token=token;self.progress_crew_plan=plan
+                if e.live and (route or (e.vehicle(tid) or {}).get("inventory_id")) and plan.get("binding") and plan["binding"]!=t.get("crew_binding"):
+                    self.accounts.save_crew_binding(state["account_key"],t,plan["binding"])
+            plan=self.progress_crew_plan
+            if not plan:return
+            self.progress_crew_watch=plan.get("watch_ids",[]);self.crew_roster_watch=plan.get("watch_roster",False)
+            advice=plan.get("advice",[])
+            # Future transfers are route planning, not immediate instructions.
+            current=[a["text"] for a in advice if a["kind"]=="perk"]
+            self.recommendations.setText(("Cached crew plan — sync to verify selectable perks." if not e.live else "\n".join(current) if current else "No verified selectable crew perks requiring attention."))
+            self.route_crew.setText("\n".join(self.crew_lines(plan,True)))
+        except (ValueError,KeyError,TypeError,OSError,sqlite3.Error):
+            self.progress_crew_watch=[];self.crew_roster_watch=False;self.progress_crew_token=None
+            self.route_crew.setText("Crew plan unavailable; waiting for verified reference/account data.")
+
     def setup_evidence(self,state):
         if not self.setup_service:return None
         e=AccountEvidence(state,self.reference_cache.reference.active["game_version"])
+        if self.setup_mode.currentText()=="Best":
+            # Best equipment ranking is account independent. Refresh only when
+            # actual crew evidence changes, not on ordinary wallet updates.
+            v=e.vehicle(self.setup_tank.current_data()) or {}
+            return (e.live,v.get("crew_slots"),e.section("priority_crew"),e.section("crew"),e.section("barracks"))
         return (e.live,e.resources(),e.vehicle(self.setup_tank.current_data()),e.section("depot"),
-                e.section("research"),e.section("priority_prices"),e.section("other_resources"),(state or {}).get("progression"))
+                e.section("research"),e.section("priority_prices"),e.section("other_resources"),e.section("priority_crew"),e.section("crew"),e.section("barracks"),(state or {}).get("progression"))
 
     def refresh_setup_evidence(self,state):
-        if self.setup_last is not None and self.setup_mode.currentText()=="Available":
+        if self.setup_last is not None and self.setup_mode.currentText() in ("Available","Best"):
             if self.setup_evidence(state)!=self.setup_last and self.setup_future is None and self.configure.isEnabled():
                 self.start_setup()
 
@@ -666,7 +733,7 @@ class Window(QMainWindow):
             return ", ".join(f"{v:,} { {'crystal':'bonds'}.get(k,k) }" for k,v in value.items()) or "0"
         lines=[f"{r['tank']['name']} — {r['subrole']} ({r['mode']})",
                f"Module preview: {r['score']:.1f}% | evidence coverage {r['coverage']:.0f}%",
-               (f"Modeled configuration preview (crew excluded): {r['projected_score']:.1f}%" if r.get("projected_score") is not None else "Configuration projection unavailable"),
+               (f"Modeled configuration preview (supported effects only): {r['projected_score']:.1f}%" if r.get("projected_score") is not None else "Configuration projection unavailable"),
                "Historical stock fitting" if r["stock_fit"] else "Upgraded fitting: native component checks and vehicle filters; live fit not observed",
                "Full-loadout credit buffer: "+("unknown" if r["buffer"] is None else f"{r['buffer']:,}")+" ("+r["buffer_quality"]+")"]
         if r["priced"]:
@@ -707,6 +774,18 @@ class Window(QMainWindow):
             unlock=field.get("slot") or {}
             lines.append(f"Slot {slot+1}: candidate specialisation {', '.join(categories)} — field step {unlock.get('step','?')} ({coins(unlock.get('cost'))} XP unlock evidence, current state unknown)")
         if r.get("unsupported_effects"):lines.append("Effects not included in modeled combined score: "+", ".join(r["unsupported_effects"]))
+        if r.get("crew_budget"):
+            cb=r["crew_budget"]
+            lines.append("Crew training forecast: "+coins(cb["total"])+" ("+cb["status"]+")")
+            if cb["status"]=="estimated" and r.get("priced"):
+                joint=dict(r["priced"]["total"])
+                for cur,amount in cb["total"].items():joint[cur]=joint.get(cur,0)+amount
+                lines.append("Loadout + crew forecast: "+coins(joint))
+            for t in cb["rows"]:
+                lines.append("  "+t["name"]+" — "+coins({k:t["quote"][k] for k in ("credits","gold") if t["quote"][k]})+" ("+t["quote"]["quality"]+")")
+        if r.get("crew_plan"):
+            lines.extend(self.crew_lines(r["crew_plan"],r["mode"]=="Available"))
+            self.setup_crew_watch=r["crew_plan"].get("watch_ids",[]);self.setup_roster_watch=r["crew_plan"].get("watch_roster",False)
         lines.extend(r["notes"])
         if not r["complete"]:lines.append("Partial setup: complete compatibility/loadout not established.")
         self.setup_results.setText("\n".join(lines))

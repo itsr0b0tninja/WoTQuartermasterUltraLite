@@ -8,6 +8,8 @@ from src.core.database import Database
 from src.core.reference import ReferenceDatabase,read_json
 from src.core.compatibility import CompatibilityCache
 from src.core.suitability import Suitability
+from src.core.crew import crew_projection,merged_members,training_budget
+from src.core.playstyles import DEFAULT_PROFILES
 
 class CostTests(unittest.TestCase):
     def test_higher_buffer_and_immediate_reserve(self):
@@ -68,6 +70,12 @@ class CostTests(unittest.TestCase):
         self.assertEqual(r["status"],"known_state");self.assertEqual(r["steps"],[])
         state["field_modification_status"]["choices"]["2"]="invalid"
         self.assertEqual(field_budget(plan,state,100,100,10)["status"],"from_zero_forecast")
+    def test_training_forecast_joint_budget(self):
+        plan={"members":[{"slot":i,"name":str(i),"origin":"transfer","retrain":True,"member_id":i+1,"native_vehicle_id":1,
+              "training_options":[{"credits":0,"gold":0,"role_level":50,"quality":"reference"},{"credits":20000,"gold":0,"role_level":75,"quality":"reference"}]} for i in range(2)]}
+        r=training_budget(plan,{"limits":{"credits":25000},"total":{"credits":5000}},AccountEvidence(),DEFAULTS)
+        self.assertEqual(r["total"],{"credits":20000})
+        self.assertEqual([x["quote"]["credits"] for x in r["rows"]],[20000,0])
     def test_unknown_prices_are_not_free(self):
         r=evaluate([dict(id=1,category="equipment",count=1,name="unknown",base=None)],AccountEvidence(),DEFAULTS,{"credits":None})
         self.assertIsNone(r["affordable"]);self.assertIsNone(r["rows"][0]["cost"])
@@ -91,6 +99,20 @@ class ActualSetupTests(unittest.TestCase):
                 self.assertEqual(plan["status"],"reference_plan",(v["name"],plan.get("unknown")))
                 self.assertIsNotNone(plan["xp"]);verified+=1
             self.assertEqual(verified,330)
+            cr=service.crew.ref;crew_cat=cr.catalogue()
+            self.assertEqual(len(crew_cat["perks"]),43) # 44 native role entries, Sixth Sense built in
+            self.assertEqual(set(crew_cat["perks"]),set(crew_cat["native_roles"])-{"commander_sixthSense"})
+            self.assertEqual(len(crew_cat["books"]),37)
+            self.assertEqual(crew_cat["shop"]["tankmanCost"][1]["credits"],20000)
+            self.assertEqual(sum(cr.layout(v["id"]) is not None for v in cache.vehicles(researchable=True)),429)
+            self.assertEqual(cr.layout(58961)[0]["secondary"],["radioman","gunner"])
+            self.assertEqual(cr.layout(7169)[4]["secondary"],["radioman"])
+            self.assertEqual([s["role"] for s in cr.layout(7169)].count("loader"),2)
+            for profile in DEFAULT_PROFILES.values():
+                for role in ("commander","gunner","driver","radioman","loader"):
+                    self.assertTrue(cr.ordered(role,profile))
+                    self.assertNotIn("commander_sixthSense",[x["id"] for x in cr.ordered(role,profile)])
+
             best=service.calculate(58961,"Passive Scout","Best",DEFAULTS)
             self.assertEqual(sum(i["count"] for i in best["items"] if i["category"]=="ammunition"),30)
             eq=[i for i in best["items"] if i["category"]=="equipment"]
@@ -98,6 +120,9 @@ class ActualSetupTests(unittest.TestCase):
             self.assertTrue(all(compatible(a,b) for n,a in enumerate(eq) for b in eq[n+1:]))
             self.assertEqual(len([i for i in best["items"] if i["category"]=="consumables"]),3)
             self.assertIsNotNone(best["buffer"])
+            self.assertEqual(len(best["crew_plan"]["members"]),2)
+            self.assertFalse(cr.magazine(58961));self.assertTrue(cr.magazine(17217))
+            self.assertNotIn("loader_magMastery",[x["id"] for x in cr.ordered("loader",DEFAULT_PROFILES["passive_scout"],magazine=False)])
             self.assertEqual(best["field_plan"]["xp"],224000)
             self.assertEqual(best["field_plan"]["tree"],"role_LT_scout")
             self.assertEqual(best["field_plan"]["slot"]["step"],6)
@@ -124,4 +149,62 @@ class ActualSetupTests(unittest.TestCase):
             self.assertEqual(a["priced"]["quality"],"estimate")
             self.assertGreater(a["priced"]["limits"]["credits"],0)
             self.assertTrue(all(x["purchase"]==0 for x in a["priced"]["rows"] if x["category"] in modules))
+            # Named target-bound crew and real combined-role layout. Observe
+            # one selectable primary and one secondary, plus already trained.
+            def member(cid,seat,name):
+                return {"invID":cid,"fullUserName":name,"nationID":5,"role":seat["role"],"combinedRoles":seat["secondary"],
+                        "isDismissed":False,"isInTank":True,"vehicleInvID":7,"vehicleSlotIdx":seat["slot"],
+                        "native_vehicle_id":58961,"roleLevel":100,"currentVehicleSkillsEfficiency":1.,
+                        "skills":[{"name":"commander_eagleEye" if seat["slot"]==0 else "driver_virtuoso","level":100}],
+                        "maxSkillsCount":6,"selectedFreeSkillsCount":0,"newFreeSkillsCount":0,"newSkillsCount":[1,100],
+                        "bonus_skills":{r:[None] for r in seat["secondary"]},"bonusSlotsLevels":[100],
+                        "newBonusSkillsCountByRole":{r:1 for r in seat["secondary"]}}
+            roster={str(i):member(i,seat,name) for i,seat,name in zip((101,102),cr.layout(58961),("Ada","Bea"))}
+            payload["priority_configuration"]["58961"]["crew_slots"]=[{"slot":0,"crew_id":101},{"slot":1,"crew_id":102}]
+            for k,v in {"priority_crew":{"members":roster,"roster_ids":[101,102]},"crew":{"members":roster},"other_resources":{"crew_books":{"15390":1,"1310":1,"286":2}}}.items():
+                state["sections"][k]={"data":v,"synced_at":100};state["sections"]["sync_quality"]["data"]["sections"][k]={"status":"ok","sampled_at":100}
+            plan=service.crew.plan(58961,"Passive Scout",state,DEFAULTS,target=58961,progression=True)
+            self.assertEqual(plan["binding"],{"0":101,"1":102})
+            self.assertEqual(plan["members"][0]["name"],"Ada")
+            self.assertEqual(plan["members"][0]["perks"][0]["selected"][0]["status"],"Trained")
+            self.assertTrue(any(x["kind"]=="perk" and x["crew_id"]==101 for x in plan["advice"]))
+            self.assertNotIn("commander_eagleEye",[x["id"] for x in plan["members"][0]["perks"][0]["recommended"]])
+            self.assertEqual({b["id"] for b in plan["books"]},{15390,1310})
+            effects,unknown=crew_projection(cr,58961,AccountEvidence(state,m["game_version"]))
+            projected,_=project({"view":400.,"traverse":40.},effects)
+            self.assertAlmostEqual(projected["view"],408.,places=4)
+            self.assertAlmostEqual(projected["traverse"],42.,places=4)
+            # A completed selection must disappear from available recommendations.
+            perk=next(x for x in plan["advice"] if x["kind"]=="perk" and x["crew_id"]==101 and x["role"]=="commander")
+            roster["101"]["skills"].append({"name":perk["perk"],"level":100})
+            roster["101"]["newSkillsCount"]=[0,0]
+            changed=service.crew.plan(58961,"Passive Scout",state,DEFAULTS,target=58961,progression=True)
+            self.assertFalse(any(x.get("perk")==perk["perk"] and x.get("crew_id")==101 for x in changed["advice"]))
+            # Priority disappearance supersedes older roster; no cross-account reuse.
+            state["sections"]["priority_crew"]["data"]={"members":{"101":None},"roster_ids":[102]}
+            self.assertNotIn("101",merged_members(AccountEvidence(state,m["game_version"])))
+            # Three-person intermediate -> two-person target; only matching
+            # primary roles become designated and books never benefit transient gunner.
+            src=59473;seats=cr.layout(src)
+            roster2={str(201+i):{**member(201+i,seat,["Cam","Dee","Eve"][i]),"native_vehicle_id":src,"vehicleInvID":8}
+                     for i,seat in enumerate(seats)}
+            roster2["999"]={**roster2["201"],"invID":999,"fullUserName":"Foreign","nationID":0,"isInTank":False,"vehicleInvID":None}
+            pconf={"58961":{"tank_id":58961,"inventory_id":None},str(src):{"tank_id":src,"inventory_id":8,
+                    "crew_slots":[{"slot":i,"crew_id":201+i} for i in range(3)]}}
+            state["sections"]["priority_configuration"]["data"]=pconf
+            state["sections"]["crew"]["data"]={"members":roster2}
+            state["sections"]["priority_crew"]["data"]={"members":roster2,"roster_ids":[201,202,203,999]}
+            transfer=service.crew.plan(src,"Combat Scout",state,DEFAULTS,target=58961,target_subrole="Passive Scout",progression=True)
+            self.assertEqual(transfer["subrole"],"Passive Scout")
+            self.assertEqual(transfer["binding"],{"0":201,"1":202})
+            self.assertTrue(all(r["retrain"] for r in transfer["members"]))
+            self.assertEqual({b["id"] for b in transfer["books"]},{15390})
+            self.assertTrue(all(203 not in b["crew_ids"] for b in transfer["books"]))
+            self.assertTrue(all(x["gold"]==0 for r in transfer["members"] for x in r["training_options"]))
+            disabled=service.crew.plan(src,"Combat Scout",state,{**DEFAULTS,"crew_movement":False},target=58961,target_subrole="Passive Scout",progression=True)
+            self.assertEqual(disabled["binding"],{})
+            low=service.crew.plan(7761,"Combat Scout",state,DEFAULTS,target=58961,target_subrole="Passive Scout",progression=True)
+            self.assertEqual(low["binding"],{})
+
+
 

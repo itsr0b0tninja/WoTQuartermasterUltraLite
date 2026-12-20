@@ -6,6 +6,7 @@ from itertools import product
 from math import floor, isfinite
 from .compatibility import records, observed, compact_id
 from .suitability import signature
+from .crew import CrewService,crew_projection,training_budget
 from .configuration_rules import FieldTrees, vehicle_filter, kpis, project, merit, currency, numeric, field_budget
 from .playstyles import key
 from .affordability import AccountEvidence, installed_quantities, evaluate, loadout_buffer, spending_limits, money
@@ -244,7 +245,7 @@ def consumable_sets(items,entries,weights=None,attrs=None):
 
 class SetupService:
     def __init__(self,cache,scorer):
-        self.cache=cache;self.scorer=scorer;self.ref=SetupReference(cache)
+        self.cache=cache;self.scorer=scorer;self.ref=SetupReference(cache);self.crew=CrewService(cache,scorer.profiles)
     def calculate(self,tank,subrole,mode,settings,state=None):
         if mode not in ("Best","Available"):raise ValueError("Unknown setup mode")
         vehicle=self.cache.get("vehicle",tank)
@@ -260,13 +261,15 @@ class SetupService:
         c,native,entries=self.ref.context(tank);cat=self.ref.catalogue();stock=(c.get("stock_context") or {}).get("stock_modules")
         slots=native.get("slots") or [];slots=[s for s in slots if type(s.get("index")) is int and not s.get("dynamic")]
         evidence=AccountEvidence(state,self.cache.reference.active["game_version"]);live=evidence.vehicle(tank)
+        crew_plan=self.crew.plan(tank,p["name"],state,settings)
+        crew_effects,crew_unknown=crew_projection(self.crew.ref,tank,evidence) if mode=="Available" else ([],["ideal crew effects and exact slot caps not yet fully verified"])
         installed=installed_quantities(live);known_unowned=isinstance(live,dict) and live.get("inventory_id") is None
         owned=isinstance(live,dict) and live.get("inventory_id") is not None
         progress=(state or {}).get("progression") or {};route=progress.get("route") or [];step=route[0] if route and isinstance(route[0],dict) else {}
         active=bool(progress.get("target"));active_buffer=step.get("wallet_buffer");objective=step.get("credit_cost")
         # Until Section 08 supplies the route reserve, active-route spending is unknown.
         notes=["Module score is a historical preview; ordinary supported equipment and field KPIs are composed into an advisory performance projection, not live combined-stat proof.",
-               "Ammo compares observed penetration and velocity while preserving the reference special-purpose allocation; planner considers up to 30% replacement. Crew food is assessed in Section 07.",
+               "Ammo compares observed penetration and velocity while preserving the reference special-purpose allocation; planner considers up to 30% replacement. Crew food has a documented crew-level benefit; exact conversion into vehicle statistics remains unverified.",
                "Available retains non-free-removable equipment unless a verified removal transaction is supplied. Depot bounty/experimental upgrades use captured upgrade prices and the exact native currency."]
         if vehicle["researchable"] and cat["rules"].get("load",{}).get("suspension_load_restriction") is False:
             notes.append("Published researchable-vehicle rule excludes suspension load restrictions; historical component checks still are not live compatibility.")
@@ -274,7 +277,7 @@ class SetupService:
         # Static field tree resolved from exact role tags or Tier XI file path.
         if vehicle["tier"]>=6:notes.append("Field modification plan and unlock costs shown separately; live unlocked/purchased state is not exposed by the connector yet.")
         special=[i["name"] for i in cat["items"]["consumables"] if i["internal"] not in NORMAL_CONSUMABLES and any(r["category"]=="consumables" and r["allowed"] and r["item_id"]==i["id"] for r in entries)]
-        if special:notes.append("Stock-fit food/fuel alternatives (food requires crew engine): "+", ".join(special))
+        if special:notes.append("Stock-fit food/fuel alternatives (food crew-level conversion unverified): "+", ".join(special))
         fallback=None;partial=None;selected=None;best_result=None;best_key=None
         for option in options:
             sig=signature(option["modules"])
@@ -319,7 +322,7 @@ class SetupService:
             tank_item=[dict(id=tank,name=vehicle["name"],category="vehicle",count=1,base=vehicle["base_buy"],unlock=True)] if known_unowned else []
             for eq_score,eq in equipment or [(0,[])]:
                 for con_score,con in cs or [(0,[])]:
-                  projected,unsupported=project(attrs,eq+con+(field["effects"] if not available else []))
+                  projected,unsupported=project(attrs,eq+con+(field["effects"] if not available else crew_effects))
                   potential=projector(option,projected)
                   for ammo_score,ammo in ammo_choices or [(0,None)]:
                     items=tank_item+modules+(ammo or [])+eq+con
@@ -336,7 +339,8 @@ class SetupService:
                                 items=items,priced=priced,buffer=selected_buffer,buffer_quality=buffer_quality,
                                 stock_fit=stock_fit,complete=complete,notes=notes,field_plan=field,watch_ids=list(dict.fromkeys([tank]+[i["id"] for i in items])),
                                 slot_suggestions=[(i["slot"],i["slot_categories"]) for i in eq if i.get("slot_categories") and not any(s["index"]==i["slot"] and (s.get("slot") or {}).get("categories") for s in slots) and field.get("slot")])
-                    result["projected_attrs"]=projected;result["unsupported_effects"]=unsupported
+                    result["projected_attrs"]=projected;result["unsupported_effects"]=unsupported+crew_unknown
+                    result["crew_plan"]=crew_plan
                     # Evaluate equipment + consumable + field effects as one profile
                     # estimate against the same module reference. Account restrictions
                     # affect choice, not scoring weights.
@@ -359,6 +363,7 @@ class SetupService:
             selected["field_budget"]=actual
             if actual["status"]=="known_state" and actual["credits"]:
                 budget["total"]["credits"]=budget["total"].get("credits",0)+actual["credits"]
+            selected["crew_budget"]=training_budget(crew_plan,budget,evidence,settings)
             return selected
         if partial:
             partial["notes"]=partial["notes"]+["A partial basket fits the known budget; missing fitting/research information prevents a complete affordability claim."]

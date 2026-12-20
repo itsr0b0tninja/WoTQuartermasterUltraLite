@@ -219,6 +219,18 @@ class Accounts:
                          (expected_key, bounded_json(target), bounded_json(route), bounded_json(recommendations)))
         self.log.info("PROGRESSION_SAVED")
 
+    def save_crew_binding(self, expected_key, expected_target, binding):
+        """Identity/target fenced update; preserve route and recommendations."""
+        require(isinstance(expected_key,str) and KEY.fullmatch(expected_key),"Invalid account identity")
+        require(isinstance(binding,dict) and all(isinstance(k,str) and k.isdigit() and type(v) is int and v>0 for k,v in binding.items()),"Invalid crew binding")
+        with self.db.transaction() as conn:
+            require(active_key(conn)==expected_key,"Active account changed")
+            row=conn.execute("SELECT target FROM progression WHERE account_key=?",(expected_key,)).fetchone()
+            require(row is not None and decode(row[0])==expected_target,"Active target changed")
+            target=dict(expected_target);target["crew_binding"]=binding
+            conn.execute("UPDATE progression SET target=? WHERE account_key=?",(bounded_json(target),expected_key))
+        return target
+
     def clear_progression(self, expected_key):
         require(isinstance(expected_key, str) and KEY.fullmatch(expected_key), "Invalid account identity")
         with self.db.transaction() as conn:

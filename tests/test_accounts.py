@@ -81,6 +81,18 @@ class AccountTests(unittest.TestCase):
         reopened.select(A)
         self.assertEqual(reopened.view()["progression"]["target"]["name"], "Tank A")
 
+    def test_crew_binding_fenced_and_preserves_route(self):
+        self.accounts.apply_report(report(A))
+        t={"tank_id":58961,"subrole":"Passive Scout"}
+        self.accounts.save_progression(A,t,[{"tank_id":1}],[{"advice":"keep"}])
+        updated=self.accounts.save_crew_binding(A,t,{"0":123})
+        self.assertEqual(updated["crew_binding"],{"0":123})
+        self.assertEqual(self.accounts.view()["progression"]["route"],[{"tank_id":1}])
+        with self.assertRaises(ValueError):self.accounts.save_crew_binding(A,t,{"0":456})
+        self.accounts.apply_report(report(B,101))
+        with self.assertRaises(ValueError):self.accounts.save_crew_binding(A,updated,{"0":456})
+        self.assertIsNone(self.accounts.view()["progression"])
+
     def test_offline_switch_restriction_and_stale_report(self):
         self.accounts.apply_report(report())
         self.accounts.apply_report(report(B, 101))
