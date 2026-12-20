@@ -1,5 +1,5 @@
 WoTQuartermasterUltraLite — DEVELOPMENT CHECKPOINT
-2026-12-20 | Target: one complete v1.0.0 | Sections 01–10 source integrated; awaiting Section 11 authorisation
+2026-12-20 | Target: one complete v1.0.0 | Sections 01–11 source integrated; awaiting Section 12 build authorisation (release acceptance pending)
 Authoritative specification:
 https://docs.google.com/document/d/13YTRweRlebJRRYJIUTucewc9Hlsq16B38qapY0ZvISI/edit
 Section 01 source: b32c6e5c6f1264aa20c3a4f461c83ee77508739c
@@ -14,6 +14,7 @@ Section 08A source: d63dcbc03c74848fc34ee3d33f1ef2caf2aba83d
 Section 08B source: 81de5ec883ee2a2968948ff352861fe82e8719ee
 Section 09 source: fd051c1fc421f08c8cf214196f0d4f511b72dccc
 Section 10 source: d4de4ec3ce0b5b3f76a8ca5ae76d1718a3b47ca2
+Section 11 source: 132699dcd4670c36823372afee7fc5730bb8c87d
 
 COMPLETED
 01: Python/PySide6 five-tab emerald/dark-grey shell, Progress default, settings,
@@ -170,6 +171,39 @@ installs/removes only own archive and INI; protects sibling installs, supports
 cached repair and rollback, requires game closed. Snapshot version matches
 the verified installed connector, not necessarily application version.
 Component manifest builder takes actual EXE/mod and certified patch at release.
+11: Integrated Fully Configured reference projection (default operational)
+without substituting Upgraded or claiming live exact statistics. All 429 F2P
+vehicles: 399 non-artillery x eight profiles, 30 artillery x two. Generation/
+profile/version-keyed scores and same-mode peer comparison, user filters
+applied afterwards; bounded stock + top two module options, actual compatible
+equipment/consumable slots, one optional field role-slot specialisation,
+native field tree/choices, six primary and three per secondary role perks,
+repeated-role averaging and explicit conditional/non-scoring effect exclusions.
+Combines actual native multipliers and absolute mass/reload terms, ordinary
+magazine cycle vs single-shot and special-weapon limitations, group concealment
+including firing concealment, native food/vent/BIA crew-level values and an
+approximate ordinary crew-to-stat coefficient calibrated against captured base
+raw/calculated observations. Not server-exact; special mechanisms and uncertain
+shell-specific/arc effects remain labelled. Shared Best/Available projection,
+aligned role/crew selection, actual field effects only when received/active,
+fuel/food comparison, known-state incremental field budget reserves active
+objective XP/free XP/credits; route preparation defers optional field spend.
+Same-mode optimal roles on intermediate tanks and selected target role retained.
+Reference crew caps (WG official Crew Training/Directives guide), exact
+native skill values, role layout, conditional perk exclusions and coherent
+equipment families verified. Calculation background; first configured profile
+~8–10s warm Linux, artillery ~0.5–0.7s, all profile first calculation longer;
+cache reuse tested, not Windows performance acceptance.
+Read-only field state source adapter: Vehicle.postProgression.isDefined/
+isExists, iterUnorderedSteps, step.isReceived vs merely isUnlocked, purchased
+pair modification getTechName and isActive/isRoleSlotActive, native dynamic
+slot categories. API shape corroborated from public EU client interface
+source (izeberg/wot-src EU, gui/veh_post_progression/models/progression.py,
+progression_step.py and modifications.py). No game source copied or state
+changes; missing/partial/error => unavailable, genuine empty distinct.
+Actual installed patch 2.4.2.2 field API and current selected/paid/slot readback
+must be verified on real game. SPG conditional gates still require live unlock
+evidence rather than silently treating missing prerequisites as unlocked.
 No changes to Full/Lite/shared DB; no packages
 or public releases.
 
@@ -188,6 +222,17 @@ Development: python -m src.main --reference-package PATH --reference-manifest PA
 Normal startup: python -m src.main (install requirements.txt).
 
 TESTS
+PASS: 11 full official-package regression 94/94 before final refinements;
+      final focused official-package scoring + integrated LHMTV/GSOR/Manticore,
+      all 429 native research paths incl. 13 conditional SPG gates and
+      progression/crew/affordability tests 8/8 (151.95s). All ten configured
+      rankings covered all eligible vehicles (399/399 ordinary; 30/30 SPG);
+      compatible exact slots/families, crew caps, module signatures, filtered
+      consistency, mode-specific cache and distinct Upgraded scores verified.
+      Final native field collector + desktop connector + combined tests
+      22/22 (simulation), final source/UI no-fixture suite 93 passed / 9
+      fixture skips (102 collected). Compileall, Python2 grammar and actual
+      package offscreen startup passed. No live game or built Windows acceptance.
 PASS: 10 full official-package regression 93/93 before independent connector
       version refinement; final non-fixture suite 86 passed / 8 fixture skips
       (94 collected); final focused update/connector/UI official fixture 19/19.
@@ -252,61 +297,44 @@ Calculator UI selection/confirmation/account switch/profile edits.
 PASS: compileall; Python2 grammar parse (not actual compiler); official package
 startup and repeat-cache smoke. Prior connector tests simulated game APIs.
 
-KNOWN / DEFERRED
-- Module previews are provisional; actual load limits unavailable in all 10,410
-  reference configuration records. No proof of upgraded/complete fit yet; use
-  exact load evidence if available, otherwise mark uncertainty, never invent.
-  Multi-turret signatures not supported by reused extraction. Fully Configured
-  not operational yet. Cross-role score comparability uses same percentile
-  methodology but profile-specific peer representatives, not an absolute measure
-  of combat performance. Validate combined effects and real game in 06–07/11.
-- Actual game and Windows connector acceptance, slot/field-mod readback, Python2.7
-  build and performance pending. Component game_versions intentionally empty.
-  Raw equipCoin is used only for explicitly captured upgrade prices, not assumed
-  interchangeable with other resources. Partial observations
-  require sync_quality and sample times; prior data cached. 5/60s simulated only.
-- All 429 eligible F2P crew layouts and 330 field tree mappings now
-  resolved and tested; actual current live crew slot/readback acceptance pending. Stock fit + explicit native upgraded filter is advisory
-  evidence, not live upgraded proof. Reference costs are not live quotes.
-- 08B source implemented; outstanding acceptance: live blueprint/demount quotes,
-  13 conditional SPG unlocks, owned/target progression transitions, and actual
-  crew/field/fit readback. Future setup and crew costs are contingent forecasts,
-  not a guaranteed complete price; recalculate with actual resources and seats.
-  Role-improving Optimal/Full share bounded coherent search, not a globally
-  proven optimum. Section 11 integration/acceptance must address these limits.
-- Remaining 06B/07 integration/acceptance: complete crew and crew-food effects,
-  exact crew-level/food conversion, group concealment/qualification and complete
-  configured-score composition remain unverified; direct ordinary crew effects
-  now modeled where observed. Active-objective spending reserve (08), actual connector field unlock/paid
-  choice/slot readback, live non-free demount fee/kit verification, actual
-  combined-stat stacking incl. special mechanics, live upgraded fit and
-  Windows performance (11). Best/Available search is bounded, not proven global
-  optimum; unknown effects visibly excluded. Ammo replacement and candidate
-  ranking are heuristic policies, not proven battle optimum. Available retains
-  occupied equipment without verified affordable removal, and field budget without live unlock
-  evidence is a conditional forecast only. Fully Configured remains disabled
-  until the complete integrated model is verified. No release until resolved.
-- Section 09 dynamic advice uses exact mounted signature and verified supply
-  deltas plus immediate role-improving actions from the bounded route solver;
-  actual 5-second response timing, complete combined setup effects, field/slot
-  state and live crew/depot API behaviour still require Section 11 verification.
-  No unverified field-change advice is issued.
-- Section 10 source implemented and tested. Actual Windows single-EXE helper,
-  startup recovery, game-closed detection and installed connector patch/INI
-  acceptance pending. DB activates on restart to preserve in-flight cache
-  generations. components.json intentionally has null app/connector until
-  approved release with actual build assets and certified game patch. Old
-  game-patch directories left untouched by installer. No public release.
+KNOWN / RELEASE ACCEPTANCE GATES
+- Fully Configured is now operational as a provisional reference projection,
+  not verified exact live combined statistics. The native DB provides all
+  429 layouts, 330 field trees, 89 equipment records, native perk coefficients,
+  historical module parameters and stock fitting. Ordinary crew-efficiency
+  conversion and combined effects are estimates, not exact for every special
+  mechanic; actual combined garage comparisons, gun/shell modes, crew food,
+  concealment, field and slot effects need acceptance. Conditional/unmapped
+  effects explicitly identified, bounded search not a global optimum.
+  All 10,410 native load limits unavailable, researchable-only published load
+  restriction false; actual upgraded fit and multi-turret handling unverified.
+  Cross-role comparisons use profile-specific peers and common methodology.
+- Field/slot collector reads actual received/paid rather than available
+  steps and current active state, but simulated APIs are not installed-game
+  proof. Verify current game patch API, actual field paid/choice/role-slot
+  and crew membership/perk efficiency, native demount/blueprint quote and
+  stock readback and all 13 conditional SPG unlocks in real garage. Never
+  assert unobserved state. Read-only; garage 5/60s timing and post-battle
+  responsiveness still require real testing.
+- Update systems implemented. Actual Windows EXE helper/recovery, installed
+  connector patch/INI and real game-closed detection acceptance outstanding.
+  DB activates on restart. components.json app/connector entries remain null
+  until approved release assets exist. Older game patch dirs untouched.
+- Source-only tests pass; actual Windows build and product acceptance not
+  yet performed. No public v1.0.0 release until outstanding required
+  behaviour is validated/corrected and owner explicitly approves publication.
+  Do not silently promote configured scores from provisional to verified.
 
-NEXT — SECTION 11 (requires explicit authorisation)
-1. Complete integrated corrections, prioritising Fully Configured suitability,
-   exact combined effects/crew-food/qualification/field effects, fit evidence,
-   field unlock/paid/slot readback, live quotes and 13 conditional SPG gates.
-   Trace native data before changing consumer code; keep unknowns explicit.
-2. Test end-to-end account/route/crew/affordability/Progress transitions,
-   update failures and cache generation changes, actual-package coverage,
-   responsiveness and live connector readback where possible. Fix and
-   checkpoint; distinguish simulated from real-game/Windows acceptance.
-3. Section 12: GitHub Actions Windows packaging and actual acceptance;
-   publish only with separate explicit approval.
-Final Windows EXE/connector via GitHub Actions after source integration.
+NEXT — SECTION 12 (requires explicit authorisation)
+1. GitHub Actions single Windows executable + Python 2.7 .wotmod build,
+   privately retained workflow artifacts only; verify clean startup, package
+   metadata/checksums and actual Windows smoke/update recovery. No public release.
+2. User-assisted actual WoT garage acceptance on installed supported patch:
+   connector identity/account switching, 5s/60s and outside-garage behavior,
+   exact crew/field/slot/fit, blueprint/demount/priority price/stock, SPG gate,
+   coherent configured-stat comparisons incl. special gun/food effects, route
+   and Progress transitions, Windows responsiveness. Resolve defects/gaps and
+   retest/checkpoint before claiming complete acceptance.
+3. Only after accepted complete application, ask explicitly to authorise
+   v1.0.0 release and publish validated release metadata/assets.
+Final Windows EXE/connector via GitHub Actions; no publication authorised.
