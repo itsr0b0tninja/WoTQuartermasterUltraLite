@@ -219,6 +219,23 @@ class Accounts:
                          (expected_key, bounded_json(target), bounded_json(route), bounded_json(recommendations)))
         self.log.info("PROGRESSION_SAVED")
 
+    def save_route(self, expected_key, expected_target, expected_route, result):
+        """Fence asynchronous planning against account, target and prior route."""
+        with self.db.transaction() as conn:
+            require(active_key(conn)==expected_key,"Active account changed")
+            row=conn.execute("SELECT target,route FROM progression WHERE account_key=?",(expected_key,)).fetchone()
+            require(row is not None and decode(row[0])==expected_target and decode(row[1])==expected_route,"Active progression changed")
+            target=dict(expected_target)
+            target["status"]=result["status"]
+            target["route_meta"]={k:v for k,v in result.items() if k!="steps"}
+            source=next((r["crew_source_tank_id"] for r in result["steps"] if type(r.get("crew_source_tank_id")) is int and r["crew_source_tank_id"]!=target["tank_id"]),None)
+            if source:target["crew_source"]=source
+            elif not target.get("crew_source"):
+                source=next((r["crew_source_tank_id"] for r in reversed(expected_route) if type(r.get("crew_source_tank_id")) is int and r["crew_source_tank_id"]!=target["tank_id"]),None)
+                if source:target["crew_source"]=source
+            conn.execute("UPDATE progression SET target=?,route=? WHERE account_key=?",(bounded_json(target),bounded_json(result["steps"]),expected_key))
+        return target
+
     def save_crew_binding(self, expected_key, expected_target, binding):
         """Identity/target fenced update; preserve route and recommendations."""
         require(isinstance(expected_key,str) and KEY.fullmatch(expected_key),"Invalid account identity")

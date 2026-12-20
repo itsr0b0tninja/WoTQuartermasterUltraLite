@@ -246,7 +246,7 @@ def consumable_sets(items,entries,weights=None,attrs=None):
 class SetupService:
     def __init__(self,cache,scorer):
         self.cache=cache;self.scorer=scorer;self.ref=SetupReference(cache);self.crew=CrewService(cache,scorer.profiles)
-    def calculate(self,tank,subrole,mode,settings,state=None):
+    def calculate(self,tank,subrole,mode,settings,state=None,*,route_preparation=False,allowed_signature=None,minimum_buffer=None,precious=True):
         if mode not in ("Best","Available"):raise ValueError("Unknown setup mode")
         vehicle=self.cache.get("vehicle",tank)
         if not vehicle:raise ValueError("Unknown tank")
@@ -256,6 +256,7 @@ class SetupService:
             subrole=result["subrole"]
         p=self.scorer.profiles.get(key(subrole));weights=role_weights(p)
         options=self.scorer.module_options(tank,key(subrole))
+        if allowed_signature is not None:options=[o for o in options if signature(o["modules"])==allowed_signature]
         if not options:raise ValueError("No sufficiently covered compatible module preview for this role")
         projector=self.scorer.setup_projector(tank,key(subrole))
         c,native,entries=self.ref.context(tank);cat=self.ref.catalogue();stock=(c.get("stock_context") or {}).get("stock_modules")
@@ -266,7 +267,7 @@ class SetupService:
         installed=installed_quantities(live);known_unowned=isinstance(live,dict) and live.get("inventory_id") is None
         owned=isinstance(live,dict) and live.get("inventory_id") is not None
         progress=(state or {}).get("progression") or {};route=progress.get("route") or [];step=route[0] if route and isinstance(route[0],dict) else {}
-        active=bool(progress.get("target"));active_buffer=step.get("wallet_buffer");objective=step.get("credit_cost")
+        active=bool(progress.get("target") and progress["target"].get("status")!="completed");active_buffer=step.get("wallet_buffer");objective=step.get("credit_cost")
         # Until Section 08 supplies the route reserve, active-route spending is unknown.
         notes=["Module score is a historical preview; ordinary supported equipment and field KPIs are composed into an advisory performance projection, not live combined-stat proof.",
                "Ammo compares observed penetration and velocity while preserving the reference special-purpose allocation; planner considers up to 30% replacement. Crew food has a documented crew-level benefit; exact conversion into vehicle statistics remains unverified.",
@@ -304,6 +305,8 @@ class SetupService:
                 slot_variants=[fit_slots]+[[{**x,"slot":{**(x.get("slot") or {}),"categories":[category]}} if x["index"]==empty_slots[0]["index"] else x for x in fit_slots] for category in ("firepower","mobility","survivability","stealth")] if empty_slots else [fit_slots]
             else:slot_variants=[fit_slots]
             equip_items=[{**i,"vehicle_class":vehicle["class"],"stationary":p["name"] in ("Passive Scout","Concealed Sniper","Defensive Fighter")} for i in cat["items"]["equipment"]]
+            if not precious:
+                equip_items=[{**i,"upgrade_sources":[u for u in i.get("upgrade_sources",[]) if "equipCoin" not in u.get("cost",{})]} for i in equip_items]
             if available and (known_unowned or owned) and evidence.resources():
                 mounted_ids={i["id"] for i in (mounted or []) if i}
                 def obtainable(i):
@@ -327,12 +330,14 @@ class SetupService:
                   for ammo_score,ammo in ammo_choices or [(0,None)]:
                     items=tank_item+modules+(ammo or [])+eq+con
                     selected_buffer,buffer_quality=loadout_buffer(settings,evidence if available else AccountEvidence(),items) if ammo is not None and cs else (None,"unavailable")
+                    if minimum_buffer is not None and selected_buffer is not None:selected_buffer=max(selected_buffer,minimum_buffer)
                     limits=spending_limits(settings,evidence.resources().get("credits"),selected_buffer,
                                            active=active,active_buffer=active_buffer,objective_cost=objective)
                     priced=evaluate(items,evidence,settings,limits,installed=installed,included=included) if available else None
                     complete=bool(ammo is not None and cs and len(eq)==len(slots) and entries and (stock_fit or all(i.get("retained") or vehicle_filter(i.get("filter"),vehicle) is True for i in eq)))
                     basket_affordable=priced["affordable"] if priced else None
-                    if available and (not (known_unowned or owned) or not complete):
+                    priceable=complete or (route_preparation and ammo is not None and cs and entries and (stock_fit or all(i.get("retained") or vehicle_filter(i.get("filter"),vehicle) is True for i in eq)) and allow_new)
+                    if available and (not (known_unowned or owned) or not priceable):
                         if priced["affordable"] is True:priced["affordable"]=None
                         priced["unknown"].append("Ownership or complete fitting evidence unavailable")
                     result=dict(tank=vehicle,role=p["role"],subrole=p["name"],mode=mode,score=option["score"],coverage=option["coverage"],
@@ -345,7 +350,7 @@ class SetupService:
                     # estimate against the same module reference. Account restrictions
                     # affect choice, not scoring weights.
                     result["projected_score"]=potential
-                    rank=(complete,potential if potential is not None else option["score"],eq_score+con_score+ammo_score)
+                    rank=(priceable if route_preparation else complete,potential if potential is not None else option["score"],eq_score+con_score+ammo_score)
                     if not available:
                         if best_key is None or rank>best_key:best_key=rank;best_result=result
                         continue

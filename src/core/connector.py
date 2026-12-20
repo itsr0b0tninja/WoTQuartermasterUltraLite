@@ -117,6 +117,15 @@ def id_list(rows, limit=20000):
          and len(set(rows))==len(rows),"Invalid identifier list")
 
 
+def validate_research_quotes(row):
+    quotes=row.get("research_quotes")
+    if quotes is not None:
+        need(isinstance(quotes,list) and len(quotes)<=64,"Invalid research quotes")
+        for q in quotes:
+            need(isinstance(q,dict) and set(q)=={"target_id","xp_raw","prerequisite_ids","blueprint_adjusted_xp"} and valid_id(q["target_id"]) and uint(q["xp_raw"]),"Invalid research quote")
+            id_list(q["prerequisite_ids"])
+            need(q["blueprint_adjusted_xp"] is None or uint(q["blueprint_adjusted_xp"],0,q["xp_raw"]),"Invalid adjusted research cost")
+
 def validate_vehicle(row):
     need(isinstance(row,dict) and valid_id(row.get("inventory_id")) and valid_id(row.get("tank_id")),"Invalid vehicle identity")
     for field in ("name","vehicle_class"):
@@ -125,6 +134,7 @@ def validate_vehicle(row):
         need(row.get(field) is None or uint(row[field],lo,hi),"Invalid vehicle number")
     for field in ("elite","premium","collector","rental"):
         need(row.get(field) is None or type(row[field]) is bool,"Invalid vehicle flag")
+    validate_research_quotes(row)
     modules=row.get("modules")
     if modules is not None:
         need(isinstance(modules,dict) and set(modules)=={"gun","turret","engine","chassis","radio","fuelTank"},"Invalid module set")
@@ -185,7 +195,9 @@ def validate_domain(name,data,patch,hb):
         for key,row in data.items():
             need(id_string(key) and isinstance(row,dict) and int(key)==row.get("tank_id"),"Vehicle identity mismatch")
             if row.get("inventory_id") is not None:validate_vehicle(row)
-            else:need(set(row)=={"tank_id","inventory_id"},"Invalid unowned vehicle observation")
+            else:
+                need(set(row)<={"tank_id","inventory_id","research_quotes"} and {"tank_id","inventory_id"}<=set(row),"Invalid unowned vehicle observation")
+                validate_research_quotes(row)
     elif name=="priority_prices":
         need(len(data)<=64)
         for key,row in data.items():

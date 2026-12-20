@@ -301,6 +301,23 @@ def configuration_row(items,inv,p):
     row['field_modification_status']=None
     return row
 
+def research_quotes(items,veh,p):
+    """Full's exact native blueprint cost calculation for immediate source.
+    No blueprint creation, no arithmetic approximation or game write.
+    """
+    from gui.shared.gui_items import GUI_ITEM_TYPE as T
+    from items import getTypeOfCompactDescr
+    rows=[]
+    for raw in veh.descriptor.type.unlocksDescrs:
+        if len(raw)<2 or getTypeOfCompactDescr(raw[1])!=T.VEHICLE:continue
+        xp,cd=natural(raw[0]),natural(raw[1],1,0xffffffff)
+        item=items.getItemByCD(cd)
+        discount=p.get('research.discount.'+text_type(cd),lambda:items.blueprints.getBlueprintDiscount(cd,item.level))
+        adjusted=p.get('research.cost.'+text_type(cd),lambda:natural(items.blueprints.calculateCost(xp,discount))) if discount is not None else None
+        rows.append({'target_id':cd,'xp_raw':xp,'prerequisite_ids':list(raw[2:]),'blueprint_adjusted_xp':adjusted})
+        if len(rows)>64:raise ValueError('Research edge limit')
+    return rows
+
 def research(items,p):
     synced(items,'stats')
     ids=p.get('unlocks',lambda:sorted(items.stats.unlocks))
@@ -414,6 +431,7 @@ def priority_collection(cache,current,context,now,prior_garage=None,previous_ids
                 prices.add(cd)
                 if inv in ids:
                     row=configuration_row(items,inv,p)
+                    row['research_quotes']=p.get('research_quotes',lambda:research_quotes(items,veh,p))
                     if row['tank_id']!=cd:raise ValueError('Vehicle identity mismatch')
                     configurations[text_type(cd)]=row
                     for slot in row['crew_slots'] or []:
@@ -425,7 +443,7 @@ def priority_collection(cache,current,context,now,prior_garage=None,previous_ids
                             if item:prices.add(item['id'])
                 else:
                     # Known catalogue vehicle but not owned; no invented config.
-                    configurations[text_type(cd)]={'tank_id':cd,'inventory_id':None}
+                    configurations[text_type(cd)]={'tank_id':cd,'inventory_id':None,'research_quotes':p.get('research_quotes',lambda:research_quotes(items,veh,p))}
             except Exception as exc:p.errors['vehicle.'+text_type(cd)]=type(exc).__name__
         return configurations
     out['priority_configuration']=bounded_sample(config_rows,now)

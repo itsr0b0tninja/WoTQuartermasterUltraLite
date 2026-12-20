@@ -93,6 +93,20 @@ class AccountTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.accounts.save_crew_binding(A,updated,{"0":456})
         self.assertIsNone(self.accounts.view()["progression"])
 
+    def test_route_fenced_and_preserves_advice(self):
+        self.accounts.apply_report(report(A))
+        t={"tank_id":2,"subrole":"Active Scout","crew_binding":{"0":7}}
+        self.accounts.save_progression(A,t,[],[{"advice":"keep"}])
+        result={"status":"active","steps":[{"tank_id":1,"crew_source_tank_id":1}],"remaining_xp":100}
+        updated=self.accounts.save_route(A,t,[],result)
+        self.assertEqual(updated["crew_source"],1)
+        self.assertEqual(updated["crew_binding"],{"0":7})
+        self.assertEqual(self.accounts.view()["progression"]["recommendations"],[{"advice":"keep"}])
+        with self.assertRaises(ValueError):self.accounts.save_route(A,t,[],result)
+        self.accounts.apply_report(report(B,101))
+        with self.assertRaises(ValueError):self.accounts.save_route(A,updated,result["steps"],result)
+        self.assertIsNone(self.accounts.view()["progression"])
+
     def test_offline_switch_restriction_and_stale_report(self):
         self.accounts.apply_report(report())
         self.accounts.apply_report(report(B, 101))

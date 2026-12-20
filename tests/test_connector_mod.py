@@ -37,6 +37,13 @@ class ModTests(unittest.TestCase):
     def tick(self,n=1):
         self.now+=n;self.c.tick()
     def snapshot(self):return json.loads((Path(self.temp.name)/"connector.json").read_text())
+    def test_exact_blueprint_quote(self):
+        m=self.mod;veh=types.SimpleNamespace(descriptor=types.SimpleNamespace(type=types.SimpleNamespace(unlocksDescrs=[(100,17,9),(25,20)])))
+        bp=types.SimpleNamespace(getBlueprintDiscount=lambda cd,tier:0.5,calculateCost=lambda xp,d:int(xp*(1-d)))
+        items=types.SimpleNamespace(blueprints=bp,getItemByCD=lambda cd:types.SimpleNamespace(level=8))
+        with patch.dict(sys.modules,{"gui.shared.gui_items":types.SimpleNamespace(GUI_ITEM_TYPE=types.SimpleNamespace(VEHICLE=1)),"items":types.SimpleNamespace(getTypeOfCompactDescr=lambda cd:1 if cd==17 else 2)}):
+            self.assertEqual(m.research_quotes(items,veh,m.Probe()),[{"target_id":17,"xp_raw":100,"prerequisite_ids":[9],"blueprint_adjusted_xp":50}])
+
     def test_garage_only_priority_and_resume(self):
         self.tick(30);self.assertEqual(self.cache_reads,0);self.assertEqual(self.calls,[])
         self.assertEqual(self.snapshot()["status"],"outside_garage")
