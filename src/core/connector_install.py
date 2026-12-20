@@ -6,7 +6,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 from .foundation import VERSION
 from .update_transport import (MAX_MOD,MAX_MANIFEST,Transport,asset,version,need,
-    connector_name,path_at,read_limited,parse_json,save_json,atomic_bytes,unsafe)
+    connector_name,path_at,read_limited,parse_json,save_json,atomic_bytes,unsafe,EXE,MAX_EXE,fingerprint)
 
 MOD="wot_quartermaster_ultralite_connector.wotmod"
 INI="quartermaster_ultralite.ini"
@@ -57,6 +57,39 @@ def validate_mod(raw,e):
         need(b[:4]==b"\x03\xf3\r\n" and e["version"].encode("ascii") in b and INI.encode() in b,"Unexpected Python 2.7 connector bytecode")
     return raw
 
+class AcceptanceTransport(Transport):
+    """Local unpublished build bundle; never changes public update manifest."""
+    def __init__(self,official,folder,current=VERSION):
+        self.official=official;self.folder=Path(folder);self.current=current
+    def local(self):
+        p=path_at(self.folder,"acceptance-connector.json")
+        if not p.exists():return None
+        d=parse_json(read_limited(p,MAX_MANIFEST))
+        need(isinstance(d,dict) and set(d)=={"purpose","app","connector"} and d["purpose"]=="acceptance","Invalid acceptance bundle")
+        a=asset(d["app"]);e=asset(d["connector"],True)
+        need(a["version"]==self.current and e["min_app_version"]==self.current and e["version"]==self.current,"Acceptance bundle version mismatch")
+        need(fingerprint(path_at(self.folder,EXE),MAX_EXE)=={"size":a["size"],"sha256":a["sha256"]},"Acceptance EXE checksum mismatch")
+        validate_mod(read_limited(path_at(self.folder,connector_name(e["version"])),MAX_MOD),e)
+        return e
+    def manifest(self,database=False):
+        if database:return self.official.manifest(True)
+        try:m=self.official.manifest()
+        except OSError:
+            e=self.local()
+            if e is None:raise
+            return {"app":None,"connector":e}
+        if m["connector"] is None:return {**m,"connector":self.local()}
+        return m
+    def is_acceptance(self,e):
+        try:return e is not None and self.local()==e
+        except (OSError,ValueError,zipfile.BadZipFile):return False
+    def download(self,e,dest,progress=lambda *a:None):
+        if self.is_acceptance(e):
+            raw=validate_mod(read_limited(path_at(self.folder,connector_name(e["version"])),MAX_MOD),e)
+            need(not dest.exists(),"Download destination already exists")
+            atomic_bytes(dest,raw);progress(len(raw),len(raw))
+        else:self.official.download(e,dest,progress)
+
 def read_config(path):
     c=configparser.ConfigParser(interpolation=None);c.read_string(read_limited(path,16384).decode("utf-8-sig"))
     need(c.sections()==["Connector"] and set(c["Connector"])=={"ultralite_path","region","installation"},"Invalid UltraLite INI")
@@ -89,7 +122,7 @@ class ConnectorInstaller:
         if m["current"]:
             need(version(e["version"])>=version(m["current"]["version"]),"Refusing connector downgrade")
             if e["version"]==m["current"]["version"]:need(e==m["current"],"Conflicting connector version")
-        return e,"Compatible connector "+e["version"]+" for game "+patch
+        return e,("Unpublished acceptance connector (live game test pending): " if getattr(self.transport,"is_acceptance",lambda _:False)(e) else "Compatible connector ")+e["version"]+" for game "+patch
     def paths(self,game,patch):
         p=path_at(game,"mods",patch);need(p.is_dir(),"Active game mods folder missing")
         return path_at(p,MOD),path_at(p,INI)
@@ -124,7 +157,7 @@ class ConnectorInstaller:
         game=game_candidate(game);need(game is not None,"Select the World of Tanks folder")
         need(region in REGIONS,"Choose the actual game account region")
         patch=game_patch(game);e=asset(e,True);m=self.state()
-        need(compatible(e,patch,self.current),"Connector not certified for the game/app version")
+        need(compatible(e,patch,self.current),"Connector does not match the game/app version")
         if m["current"]:
             need(m["game"]==str(game),"Remove the existing UltraLite connector before moving game folders")
             if not rollback:

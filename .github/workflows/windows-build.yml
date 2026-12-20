@@ -1,0 +1,80 @@
+name: UltraLite Windows acceptance build
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'tools/**'
+      - 'connector-ultralite/**'
+      - 'requirements.txt'
+      - '.github/workflows/windows-build.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  connector:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and check CPython 2.7 connector
+        run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/connector-ultralite:/work" -w /work python:2.7.18 python build.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: connector-intermediate
+          path: connector-ultralite/*.wotmod
+          if-no-files-found: error
+          retention-days: 7
+  windows:
+    needs: connector
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Install build dependencies
+        run: python -m pip install -r requirements.txt pyinstaller==6.12.0
+      - name: Download pinned official shared database
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $folder = Join-Path $env:RUNNER_TEMP 'official-db'
+          New-Item -ItemType Directory -Path $folder | Out-Null
+          $manifest = Join-Path $folder 'database.json'
+          @'
+          {"bytes":27095040,"format":"WoTQuartermaster independent gzip blocks candidate 1","game_version":"2.4.2.2","name":"WoTQuartermasterDB-2.4.2.2-r1.qmpack","revision":1,"schema":1,"sha256":"ed95108b561e1da0aa17bdd14cea1ded408bed2303822c04b106d2f4ebd80b3b","tag":"wot-2.4.2.2-r1-ed95108b561e","url":"https://github.com/itsr0b0tninja/WoTQuartermasterDB/releases/download/wot-2.4.2.2-r1-ed95108b561e/WoTQuartermasterDB-2.4.2.2-r1.qmpack"}
+          '@ | Set-Content -Encoding utf8NoBOM $manifest
+          $m = Get-Content $manifest | ConvertFrom-Json
+          $package = Join-Path $folder $m.name
+          Invoke-WebRequest -Uri $m.url -OutFile $package
+          if ((Get-FileHash $package -Algorithm SHA256).Hash.ToLower() -ne $m.sha256 -or (Get-Item $package).Length -ne $m.bytes) { throw 'Official database integrity check failed' }
+          "ULTRALITE_TEST_MANIFEST=$manifest" >> $env:GITHUB_ENV
+      - name: Run all source acceptance tests (including Qt and official database)
+        run: python -m unittest discover -s tests -v
+      - name: Build portable Windows x64 EXE
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name WoTQuartermasterUltraLite --paths . --version-file tools/windows_version.txt tools/windows_entry.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: connector-intermediate
+          path: dist
+      - name: Verify bundle and run frozen GUI smoke tests
+        run: |
+          python tools/acceptance_bundle.py dist --target-patch 2.4.2.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/windows_smoke.py dist/WoTQuartermasterUltraLite.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WoTQuartermasterUltraLite-1.0.0-windows-acceptance
+          path: |
+            dist/WoTQuartermasterUltraLite.exe
+            dist/*.wotmod
+            dist/acceptance-connector.json
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30

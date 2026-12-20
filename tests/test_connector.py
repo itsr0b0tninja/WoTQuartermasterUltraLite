@@ -16,7 +16,7 @@ class ConnectorTests(unittest.TestCase):
         self.c=ConnectorClient(self.temp.name,self.accounts,logging.getLogger("connector"),lambda:self.clock)
         self.c.configure_region("eu")
         self.path=self.c.folder/"connector.json"
-        self.s=dict(schema=1,connector_version="1.0.0-dev",installation=self.c.token,region="eu",
+        self.s=dict(schema=1,connector_version="1.0.0",installation=self.c.token,region="eu",
                     game_version="2.4.2.2",session="1"*32,revision=1,heartbeat_at=self.clock,
                     status="garage",account="a"*24,username="Pilot",resources=dict.fromkeys(RESOURCE_FIELDS)|{"credits":500},
                     resource_at=self.clock,selected_tank=None,sections={"ownership":{"sampled_at":self.clock,"status":"ok","data":{"inventory_ids":[17]},"errors":{}}},

@@ -17,7 +17,7 @@ import uuid
 
 from .accounts import DOMAINS, account_key, validate_resources, valid_timestamp
 
-VERSION = "1.0.0-dev"
+VERSION = "1.0.0"
 PROTOCOL = 1
 REGIONS = ("eu", "na", "asia")
 INI = "quartermaster_ultralite.ini"

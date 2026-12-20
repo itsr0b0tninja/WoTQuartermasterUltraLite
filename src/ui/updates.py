@@ -1,20 +1,22 @@
 """Qt controls for independent official updates; bounded work off the UI thread."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import sys
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QFileDialog,QMessageBox
 from ..core.foundation import VERSION
 from ..core.reference import description
 from ..core.update_transport import Transport
 from ..core.database_updates import DatabaseUpdates
-from ..core.connector_install import ConnectorInstaller,detect_game,game_candidate
+from ..core.connector_install import ConnectorInstaller,AcceptanceTransport,detect_game,game_candidate
 from ..core import updater
 
 class Updates:
     def __init__(self,w,transport=None,auto=True):
         self.w=w;self.root=w.settings.root.resolve();self.transport=transport or Transport()
         self.db=DatabaseUpdates(self.root,self.transport)
-        self.connector=ConnectorInstaller(self.root,w.connector.token,self.transport) if w.connector else None
+        mod_transport=AcceptanceTransport(self.transport,Path(sys.executable).parent) if getattr(sys,"frozen",False) else self.transport
+        self.connector=ConnectorInstaller(self.root,w.connector.token,mod_transport) if w.connector else None
         self.executor=ThreadPoolExecutor(max_workers=1)
         self.future=None;self.job=None;self.app_entry=None;self.db_entry=None;self.mod_entry=None;self.game=None
         self.enabled=False;self.auto=auto
@@ -129,7 +131,7 @@ class Updates:
                 m=self.connector.state()
                 if m["game"]==str(game):e=m["current"]
             except (ValueError,OSError):pass
-        if e and not self.w.accounts.connected and self.confirm("Install or update connector","Close World of Tanks first. Install only UltraLiteConnector for "+region.upper()+" in the selected game folder?"):
+        if e and not self.w.accounts.connected and self.confirm("Install or update connector","Close World of Tanks first. Install only UltraLiteConnector for "+region.upper()+" in the selected game folder? If using the unpublished acceptance bundle, live game compatibility is not yet certified."):
             self.submit(self.w.mod_update_status,"Installing verified connector…",lambda:self.connector.install(game,region,e),self.mod_installed)
     def mod_installed(self,m):
         self.w.mod_update_status.setText("Verified installed: "+m["current"]["version"]+" / game "+m["patch"]+". Start game to connect.")

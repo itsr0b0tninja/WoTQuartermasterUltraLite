@@ -3,7 +3,7 @@ from pathlib import Path
 from unittest.mock import patch
 from src.core import updater
 from src.core.update_transport import Transport,RELEASE,EXE,asset,component_manifest,connector_name,version
-from src.core.connector_install import ConnectorInstaller,MOD,INI,MEMBER,validate_mod
+from src.core.connector_install import AcceptanceTransport,ConnectorInstaller,MOD,INI,MEMBER,validate_mod
 from src.core.database_updates import DatabaseUpdates
 from src.core.reference import ReferenceDatabase
 from src.core.database import Database
@@ -112,6 +112,21 @@ class UpdateTests(unittest.TestCase):
         installer.install(game,"eu",e2);self.assertEqual(installer.state()["previous"],e)
         installer.rollback();self.assertEqual((mods/MOD).read_bytes(),raw)
         installer.remove();self.assertFalse((mods/MOD).exists());self.assertEqual(foreign.read_bytes(),b"keep")
+    def test_unpublished_acceptance_bundle(self):
+        from tools.acceptance_bundle import create
+        game,mods=self.game();raw=mod_bytes("1.0.0")
+        (self.install/connector_name("1.0.0")).write_bytes(raw)
+        m=create(self.install,"2.4.2.2")
+        t=AcceptanceTransport(Fixture(),self.install)
+        installer=ConnectorInstaller(self.root,"a"*32,t,closed=lambda:True)
+        e,note=installer.check(game)
+        self.assertEqual(e,m["connector"]);self.assertIn("Unpublished",note)
+        installer.install(game,"eu",e);self.assertEqual((mods/MOD).read_bytes(),raw)
+        installer.remove()
+        self.exe.write_bytes(b"MZtampered")
+        with self.assertRaises(ValueError):t.local()
+        published=Fixture(mod=entry("1.1.0",mod_bytes("1.1.0"),True))
+        self.assertEqual(AcceptanceTransport(published,self.install).manifest()["connector"],published.mod)
     def test_managed_connector_version_mismatch_rejected(self):
         from src.core.connector import ConnectorClient,atomic_json
         from src.core.accounts import RESOURCE_FIELDS
@@ -120,7 +135,7 @@ class UpdateTests(unittest.TestCase):
         c.configure_region("eu")
         e=entry("1.0.1",mod_bytes("1.0.1"),True)|{"min_app_version":"0.9.0"}
         atomic_json(c.folder/"installed.json",{"current":e})
-        s=dict(schema=1,connector_version="1.0.0-dev",installation=c.token,region="eu",
+        s=dict(schema=1,connector_version="1.0.0",installation=c.token,region="eu",
             game_version="2.4.2.2",session="a"*32,revision=1,heartbeat_at=1000.,status="garage",
             account="a"*24,username="Pilot",resources=dict.fromkeys(RESOURCE_FIELDS)|{"credits":100},
             resource_at=1000.,selected_tank=None,sections={},manual_ack=None,manual_complete=None,error=None)

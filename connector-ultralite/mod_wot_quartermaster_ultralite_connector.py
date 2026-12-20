@@ -10,7 +10,7 @@ try: import ConfigParser as configparser
 except ImportError: import configparser
 try: text_type=unicode
 except NameError: text_type=str
-VERSION='1.0.0-dev'
+VERSION='1.0.0'
 INTERVAL=1.0
 PRIORITY_INTERVAL=5.0
 GENERAL_INTERVAL=60.0
