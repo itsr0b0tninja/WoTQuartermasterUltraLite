@@ -1,5 +1,5 @@
 WoTQuartermasterUltraLite — DEVELOPMENT CHECKPOINT
-2026-12-20 | Target: one complete v1.0.0 | Sections 01–06 source integrated; 06B static correction tested
+2026-12-20 | Target: one complete v1.0.0 | Sections 01–07 source integrated; 07 crew advisor tested
 Authoritative specification:
 https://docs.google.com/document/d/13YTRweRlebJRRYJIUTucewc9Hlsq16B38qapY0ZvISI/edit
 Section 01 source: b32c6e5c6f1264aa20c3a4f461c83ee77508739c
@@ -9,6 +9,7 @@ Section 04 source: 3de0c429d8f28b6ca7ae6739d1e98caa5763d7fb
 Section 05 source: e262382423ba34ec5569c8eea585051d6300fc7e
 Section 06 source: 6dcfaa0e5b90035112cb6d1dda9e6b6df5b469f5
 Section 06B correction source: 4af237eef0d9843fa0698810bc1b783805463745
+Section 07 source: ed5936a13c3970c50e6c53fa7ff4d02cd618961e
 
 COMPLETED
 01: Python/PySide6 five-tab emerald/dark-grey shell, Progress default, settings,
@@ -76,6 +77,32 @@ role-weighted ammo alternatives preserve default special-purpose shells, up to
 30% replacement; repair/medical retained where slots permit, fuel considered.
 Available prices joint basket and field allocation forecast; only verified
 unlocked/choice state permits incremental field costs. No fabricated state.
+07: Crew service reuses Full crew.py primary/free/bonus slot projection and
+existing UltraLiteConnector named crew/qualification/roster/price collectors.
+Generation-cached exact native ROLES_BY_SKILLS + tankmen.xml definitions:
+44 native role entries including built-in Sixth Sense, 43 trainable perks,
+37 crew books with national/universal/personal XP and native price evidence.
+All 429 eligible F2P crew layouts resolved; preserve repeated primary seats
+and secondary roles. Recover only exact recognized role token when the XML
+normalizer stored the base64-compatible "radioman" as binary.
+Rank perk alternatives by agreed profile weights + explicit role utility
+heuristic; retain trained and training perks, distinguish reported selectable
+primary/bonus slots and future/alternative perks, exclude built-in/reserved
+or unconfirmed roles and Mag Mastery without a recorded magazine gun.
+Best and Available Tank Setup display ordered crew; Available models direct
+ordinary observed crew effects with repeated-role averaging, conditional and
+unmapped effects explicitly excluded. Native shop recruitment/retraining
+quote options, gold permissions and joint post-loadout crew training budget.
+Named assignments via cross-checked actual mounted slot and crew ID; compatible
+available barracks/recruit alternatives; VI+ movement toggle; target role
+plan independent of intermediate tank's role; target crew binding persisted
+inside same account's target JSON with target/account fence, preserves route.
+Scope crew books to named destination crew, exclude transient crew from group
+books; personal options named, shared stock alternatives, not simultaneous use.
+Progress selectable-perk advice and Research Path crew plan, existing five-second
+crew/roster watches, newly detected roster IDs requested bounded to 32; target
+source comes from route, no automatic transfers from unrelated garage vehicles.
+No route present until 08; current target plan and recruit candidates only.
 No changes to Full/Lite/shared DB; no packages or public releases.
 
 REAL PACKAGE VERIFIED
@@ -93,6 +120,13 @@ Development: python -m src.main --reference-package PATH --reference-manifest PA
 Normal startup: python -m src.main (install requirements.txt).
 
 TESTS
+PASS: Section 07 official-package full regression 63/63 tests; compileall. Final cached
+      data/source selection UI correction: 11/11 UI regression tests passed.
+      429/429 F2P layouts, exact 44 native role entries/43 trainable, 37 books,
+      all ten profile orders, repeated loader, secondary roles, magazine rule,
+      selected/completed/empty bonus skills, native Recon/traverse projected,
+      3-seat to 2-seat transfer, tier/setting and nation constraints, transient
+      crew book exclusion, roster deletion, joint budget, account target fence.
 PASS: 06B full actual-package regression: 61/61 tests (no skips); compileall.
       All 330 eligible field trees, 89 equipment records, Manticore XP/slot,
       native class camouflage, composed HP, exact upgrade consumption and
@@ -128,14 +162,17 @@ KNOWN / DEFERRED
   Raw equipCoin is used only for explicitly captured upgrade prices, not assumed
   interchangeable with other resources. Partial observations
   require sync_quality and sample times; prior data cached. 5/60s simulated only.
-- Crew file evidence may omit secondary roles. All 330 field tree mappings now
-  resolved and tested. Stock fit + explicit native upgraded filter is advisory
+- All 429 eligible F2P crew layouts and 330 field tree mappings now
+  resolved and tested; actual current live crew slot/readback acceptance pending. Stock fit + explicit native upgraded filter is advisory
   evidence, not live upgraded proof. Reference costs are not live quotes.
-- No route/crew engine yet. Target saved with pending_route; Section 08 must
+- Crew advisor integrated; route engine not yet implemented. Target saved with
+  pending_route; Section 08 must
   produce explicit immediate objective credit_cost and wallet_buffer values,
   wire route watches and protect accumulated credits; 09 dynamic advice.
-- Remaining 06B integration/acceptance: crew and crew-food effects (07),
-  active-objective spending reserve (08), actual connector field unlock/paid
+- Remaining 06B/07 integration/acceptance: complete crew and crew-food effects,
+  exact crew-level/food conversion, group concealment/qualification and complete
+  configured-score composition remain unverified; direct ordinary crew effects
+  now modeled where observed. Active-objective spending reserve (08), actual connector field unlock/paid
   choice/slot readback, non-free demount fee/kit applicability, actual
   combined-stat stacking incl. special mechanics, live upgraded fit and
   Windows performance (11). Best/Available search is bounded, not proven global
@@ -147,21 +184,18 @@ KNOWN / DEFERRED
 - Section 10 download/update/connector installation; Section 12 Windows build.
   No packages in source. Publish only on separate explicit approval.
 
-NEXT — SECTION 07 (requires explicit authorisation)
-1. Read existing specification and checkpoint; reuse Full/Lite named crew
-   collectors and actual crew/perk/book definitions, verify secondary roles,
-   qualifications, barracks and retraining requirements.
-2. Implement ordered role-specific perk recommendations, completed/empty slots,
-   target-bound crew plans across intermediate tanks (tier VI+ only, enabled
-   setting), recruitment/barracks alternatives and designated crew-book policy.
-3. Wire Tank Setup crew output and connector named-crew watches; keep accounts
-   isolated. Continue coherent configuration effects only when verified; keep
-   Fully Configured unavailable until exact complete model is supported.
-4. Before implementing each requirement, trace the specification to exact
-   published package fields, existing code and live connector evidence; test
-   actual package coverage (not only synthetic happy paths). Test with
-   official package and simulated accounts, commit and checkpoint.
-   Section 08 next only after approval; route objective reserve and route
-   spending/precious resources, then integrate remaining fit/model issues
-   before acceptance in 11. No public release until explicit approval.
+NEXT — SECTION 08 (requires explicit authorisation)
+1. Read specification/checkpoint and trace exact data fields for research edges,
+   prerequisites, blueprint costs, module ownership, XP, price/discount and
+   active progression spending policies. Reuse existing Full/Lite where suitable.
+2. Implement ordered dynamic route across owned, researched and target tanks;
+   explicitly expose current source tank for crew planning (not arbitrary
+   selected garage tank), immediate credit_cost / wallet_buffer, exact watch IDs.
+3. Integrate CrewService.plan with route source and saved target crew_binding;
+   preserve name/id and train primary/secondary future target role; transfers,
+   recruitment and retraining advisory steps, never block final completion
+   on future training. Preserve target-only precious resource policy.
+4. Test against actual package, simulated accounts and edge cases before commit.
+   Section 09 next only after explicit authorisation. Remaining live/combined
+   model checks must be closed before acceptance; Fully Configured disabled.
 Final Windows EXE/connector via GitHub Actions after source integration.
