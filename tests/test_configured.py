@@ -161,14 +161,27 @@ class ConfiguredActualTests(unittest.TestCase):
         self.assertEqual(exhaust['weight_kg'],100)
         food=next(x for x in cat['consumables'] if 'pudding and tea' in x['name'].lower())
         perks=self.provider.crew.catalogue()['perks']
-        crew={'effects':perk_effects(perks['brotherhood'],100)[0]+perk_effects(perks['camouflage'],100)[0]}
-        items=[{**optics,'slot_categories':['stealth']},ram,exhaust,food,crew]
+        bia={'effects':perk_effects(perks['brotherhood'],100)[0]}
+        camo={'effects':perk_effects(perks['camouflage'],100)[0]}
+        boosted={**optics,'slot_categories':['stealth']}
+        fit=[boosted,ram]
+        items=fit+[exhaust,food,bia,camo]
         def check(items,expected):
             out,unknown=configured_projection(attrs,items,mechanics,layout)
             for key,value in expected.items():
                 places=0 if key in ('view','dpm','radio','engine_power','speed','reverse') else 2
                 self.assertEqual(round(out[key],places),value,(key,out[key],unknown))
             self.assertFalse(any('mass unavailable' in x for x in unknown),unknown)
+        check([],dict(view=400,reload=13.42,dpm=1743,power=42.74,still=20.52,firecamo=3.69))
+        check([optics],dict(view=440))
+        check([boosted],dict(view=446))
+        check([ram],dict(reload=12.08,dpm=1937,power=42.06,weight=12.6))
+        check(fit,dict(view=446,reload=12.08,dpm=1937,power=42.06,weight=12.6))
+        check(fit+[bia],dict(view=456,reload=11.81,dpm=1981,still=20.52,traverse=48.00,guntraverse=40.86))
+        check(fit+[bia,food],dict(view=475,reload=11.31,dpm=2069,still=20.52,traverse=50.13,guntraverse=42.58,radio=798))
+        check(fit+[bia,food,camo],dict(still=39.21,firecamo=7.06))
+        check(fit+[camo],dict(still=36.77,firecamo=6.62))
+        check(fit+[camo,exhaust],dict(still=42.77,firecamo=7.70))
         check(items,dict(view=475,dpm=2069,reload=11.31,still=45.21,firecamo=8.14,weight=12.7))
         plan=self.provider.ref.field_plan(vehicle,compat,{},attrs)
         self.assertEqual(plan['status'],'reference_plan')
