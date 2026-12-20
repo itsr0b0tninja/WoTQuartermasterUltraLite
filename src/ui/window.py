@@ -31,6 +31,9 @@ class Window(QMainWindow):
         super().__init__()
         self.settings, self.logger, self.accounts = settings, logger, accounts
         self.controls = {}
+        self.reference_cache = None
+        self.reference_vehicles = []
+        self.garage_ids = None
         self.setWindowTitle("Quartermaster Ultra Lite — development")
         self.setMinimumSize(680, 460)
         self.resize(900, 660)
@@ -103,6 +106,7 @@ class Window(QMainWindow):
             self.connection_header.setText("Storage error")
             self.account_selector.hide()
             self.clear_account_view()
+            self.set_garage(None)
             return
         self.account_selector.blockSignals(True)
         options = []
@@ -122,12 +126,14 @@ class Window(QMainWindow):
             self.account_header.setText("Account: unavailable\nRegion: —")
             self.connection_header.setText("Offline\nLast sync: never")
             self.clear_account_view()
+            self.set_garage(None)
             return
         self.account_header.setText(f"{state['username'] or 'Unknown username'}\nRegion: {state['region'].upper()}")
         stamp = datetime.fromtimestamp(state["last_sync"], timezone.utc).strftime("%d %b %Y %H:%M UTC")
         self.connection_header.setText(("Connected" if state["live"] else "Offline • cached data") + "\nLast sync: " + stamp)
         self.statusBar().showMessage(self.settings.warning or ("Connected account • engines unavailable" if state["live"] else "Cached account selected • live sync not available"))
         self.clear_account_view()
+        self.set_garage(state["sections"].get("garage"))
         progression = state["progression"]
         if progression:
             name = progression["target"].get("name")
@@ -136,6 +142,61 @@ class Window(QMainWindow):
             self.objective.setText("Saved progression loaded. Objective engine unavailable.")
             self.route_steps.setText("Saved route loaded. Research path engine unavailable.")
             self.recommendations.setText("Saved advice retained; recommendation engine unavailable.")
+
+    def set_reference(self, cache, note):
+        self.reference_cache = cache
+        if cache is None:
+            self.reference_status.setText(note)
+            self.reference_vehicles = []
+            self.calc_tank.set_options([])
+            self.calc_tank.setEnabled(False)
+            self.nation.setEnabled(False)
+            self.refresh_setup_tanks()
+            return
+        self.reference_vehicles = cache.vehicles()
+        candidates = [v for v in self.reference_vehicles if v["researchable"]]
+        m = cache.reference.active
+        self.reference_status.setText(f"{m['game_version']} r{m['revision']} • {note}\n"
+                                      f"{len(self.reference_vehicles):,} catalogue vehicles; {len(candidates):,} researchable candidates. "
+                                      "Reference observations are not live account quotes.")
+        nations = sorted({v["nation"] for v in candidates if v["nation"]})
+        self.nation.set_options([("All nations","all")] + [(n,n) for n in nations])
+        self.nation.set_current_data("all")
+        self.nation.setEnabled(bool(candidates))
+        self.calc_tank.placeholder = "Choose researchable tank"
+        self.calc_tank.set_options(self.tank_options(candidates))
+        self.calc_tank.set_current_data(None)
+        self.calc_tank.setEnabled(bool(candidates))
+        self.refresh_setup_tanks()
+
+    @staticmethod
+    def tank_options(vehicles):
+        counts = {}
+        for v in vehicles:
+            name = str(v["name"])
+            counts[name] = counts.get(name,0) + 1
+        return [(str(v["name"]) + (f" · {v['nation'] or 'Unknown'} · Tier {v['tier'] or '?'} · {v['id']}" if counts[str(v["name"])] > 1 else ""),v["id"]) for v in vehicles]
+
+    def set_garage(self, section):
+        data = section.get("data") if isinstance(section,dict) else None
+        rows = data.get("rows") if isinstance(data,dict) else None
+        self.garage_ids = ({r["tank_id"] for r in rows} if isinstance(rows,list) and
+                           all(isinstance(r,dict) and type(r.get("tank_id")) is int and r["tank_id"] > 0 for r in rows) else None)
+        self.refresh_setup_tanks()
+
+    def refresh_setup_tanks(self):
+        ready = self.reference_cache is not None
+        self.garage_filter.setEnabled(ready and self.garage_ids is not None)
+        if self.garage_filter.isChecked() and self.garage_ids is None:
+            self.garage_filter.blockSignals(True)
+            self.garage_filter.setChecked(False)
+            self.garage_filter.blockSignals(False)
+        vehicles = self.reference_vehicles if not self.garage_filter.isChecked() else [v for v in self.reference_vehicles if v["id"] in self.garage_ids]
+        self.setup_tank.placeholder = "Choose tank" if ready else "Tank database unavailable"
+        self.setup_tank.set_options(self.tank_options(vehicles))
+        if self.setup_tank.current_data() is None:
+            self.setup_tank.set_current_data(None)
+        self.setup_tank.setEnabled(ready and bool(vehicles))
 
     def clear_account_view(self):
         self.progress_tank.setText("Current tank: unavailable")
@@ -257,6 +318,8 @@ class Window(QMainWindow):
         self.setup_tank.setEnabled(False)
         form.addRow("Tank", self.setup_tank)
         self.garage_filter = QCheckBox("Garage only")
+        self.garage_filter.setEnabled(False)
+        self.garage_filter.toggled.connect(self.refresh_setup_tanks)
         form.addRow(self.garage_filter)
         self.setup_role = choice(("Automatic", *ROLES))
         self.setup_subrole = choice(("Automatic",))
@@ -318,6 +381,10 @@ class Window(QMainWindow):
         body.addWidget(label(f"UltraLiteConnector: unavailable • priority {PRIORITY_SECONDS}s / general {GENERAL_SECONDS}s (garage only)", "muted"))
         self.sync_button = unavailable_button("Manual sync")
         body.addWidget(self.sync_button)
+        layout.addWidget(box)
+        box, body = panel("Shared database")
+        self.reference_status = label("Checking local database…", "muted")
+        body.addWidget(self.reference_status)
         layout.addWidget(box)
         box, body = panel("Scoring profiles")
         body.addWidget(label("Custom sub-role weights and individual resets will be available with the scoring engine.", "muted"))

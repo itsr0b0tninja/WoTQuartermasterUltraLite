@@ -7,7 +7,7 @@ from pathlib import Path
 import json
 import sqlite3
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = (
     """CREATE TABLE app_state (
@@ -39,6 +39,21 @@ SCHEMA = (
     "INSERT INTO app_state(singleton) VALUES (1)",
 )
 
+# Separate from account state and future weight-dependent scoring caches.
+REFERENCE_SCHEMA = (
+    """CREATE TABLE reference_generation (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+        identity TEXT NOT NULL,
+        row_count INTEGER NOT NULL
+    )""",
+    """CREATE TABLE reference_cache (
+        kind TEXT NOT NULL,
+        item_key TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        PRIMARY KEY(kind,item_key)
+    )""",
+)
+
 
 def encode(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
@@ -59,13 +74,17 @@ class Database:
                 tables = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()
                 if tables:
                     raise ValueError("Unrecognised database schema; existing data retained.")
-                for statement in SCHEMA:
+                for statement in SCHEMA + REFERENCE_SCHEMA:
+                    conn.execute(statement)
+                conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            elif version == 1:
+                for statement in REFERENCE_SCHEMA:
                     conn.execute(statement)
                 conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             elif version != SCHEMA_VERSION:
                 raise ValueError("Unsupported local database version; existing data retained.")
             # Force a read of all required tables so a damaged/missing schema fails visibly.
-            for table in ("accounts", "app_state", "account_sections", "progression"):
+            for table in ("accounts", "app_state", "account_sections", "progression", "reference_generation", "reference_cache"):
                 conn.execute(f"SELECT * FROM {table} LIMIT 1").fetchall()
 
     @contextmanager

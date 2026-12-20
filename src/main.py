@@ -1,5 +1,6 @@
 """Run in development with python -m src.main; final EXE packaging is Section 12."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import sqlite3
 from pathlib import Path
@@ -10,6 +11,8 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .core.database import Database
 from .core.accounts import Accounts
+from .core.reference import ReferenceDatabase, read_json
+from .core.compatibility import CompatibilityCache
 from .core.foundation import PRODUCT, VERSION, Settings, default_root, setup_logging
 from .ui.window import Window
 
@@ -18,7 +21,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, help="Independent local data folder")
     parser.add_argument("--smoke-test", action="store_true")
+    parser.add_argument("--reference-package", type=Path, help="Import a local official QMPACK (development/offline)")
+    parser.add_argument("--reference-manifest", type=Path, help="Matching official database.json")
     args = parser.parse_args(argv)
+    if bool(args.reference_package) != bool(args.reference_manifest):
+        parser.error("Both reference-package and reference-manifest are required")
     app = QApplication([])
     app.setApplicationName(PRODUCT)
     app.setApplicationVersion(VERSION)
@@ -37,11 +44,44 @@ def main(argv=None):
         accounts = Accounts(db, logger)
         window = Window(settings, logger, accounts)
         window.show_restored()
-        if args.smoke_test:
-            QTimer.singleShot(150, window.close)
-        code = app.exec()
+        failure = []
+        def prepare_reference():
+            reference = ReferenceDatabase(root)
+            if args.reference_package is not None:
+                reference.install_local(args.reference_package, read_json(args.reference_manifest))
+            else:
+                reference.load()
+            if reference.active is None:
+                return None, reference.note
+            cache = CompatibilityCache(db, reference)
+            rebuilt = cache.ensure()
+            logger.info("REFERENCE_CACHE_%s", "BUILT" if rebuilt else "REUSED")
+            return cache, reference.note
+
+        # First cache build can take several seconds. Keep the shell responsive
+        # and publish the cache to Qt only after transactional completion.
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(prepare_reference)
+            timer = QTimer(window)
+            def finish_reference():
+                if not future.done():
+                    return
+                timer.stop()
+                try:
+                    cache, note = future.result()
+                    window.set_reference(cache,note)
+                except Exception:
+                    logger.warning("REFERENCE_LOAD_FAILED")
+                    window.set_reference(None,"Shared database or compatibility cache unavailable. Verified repair required.")
+                    if args.smoke_test:
+                        failure.append(True)
+                if args.smoke_test:
+                    QTimer.singleShot(150, window.close)
+            timer.timeout.connect(finish_reference)
+            timer.start(75)
+            code = app.exec()
         logger.info("SHUTDOWN")
-        return code
+        return 1 if failure else code
     except (OSError, ValueError, sqlite3.Error) as exc:
         if not args.smoke_test:
             QMessageBox.critical(None, PRODUCT, "Local storage unavailable. Existing data retained.\n" + str(exc))
