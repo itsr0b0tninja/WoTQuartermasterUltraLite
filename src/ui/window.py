@@ -38,6 +38,7 @@ class Window(QMainWindow):
         super().__init__()
         self.settings, self.logger, self.accounts = settings, logger, accounts
         self.connector = connector
+        self.updates=None
         self.controls = {}
         self.reference_cache = None
         self.scorer = None
@@ -168,6 +169,7 @@ class Window(QMainWindow):
             if incomplete:note+="\nPartial or unavailable: "+", ".join(sorted(incomplete))
         self.connector_status.setText(note)
         self.refresh_connector_priority()
+        if self.updates:self.updates.render()
 
     def poll_connector(self):
         if self.connector.poll():
@@ -1048,11 +1050,31 @@ class Window(QMainWindow):
             form.addRow("Game region",self.connector_region)
             body.addLayout(form)
             self.sync_button.clicked.connect(self.request_manual_sync)
-            body.addWidget(label("Connector installation and updates become available in Section 10.","muted"))
+        self.mod_path=label("World of Tanks folder not selected","muted");body.addWidget(self.mod_path)
+        self.mod_update_status=label("Connector installation not checked","muted");body.addWidget(self.mod_update_status)
+        self.mod_choose=unavailable_button("Choose game folder");self.mod_detect=unavailable_button("Detect game folder")
+        self.mod_check=unavailable_button("Check connector");self.mod_install=unavailable_button("Install / update / repair")
+        self.mod_verify=unavailable_button("Verify installation");self.mod_rollback=unavailable_button("Restore previous connector")
+        self.mod_remove=unavailable_button("Remove UltraLiteConnector")
+        for buttons in ((self.mod_choose,self.mod_detect),(self.mod_check,self.mod_install),(self.mod_verify,self.mod_rollback),(self.mod_remove,)):
+            row=QHBoxLayout()
+            for button in buttons:row.addWidget(button)
+            body.addLayout(row)
         layout.addWidget(box)
         box, body = panel("Shared database")
         self.reference_status = label("Checking local database…", "muted")
         body.addWidget(self.reference_status)
+        self.db_update_status=label("Database updates not checked","muted");body.addWidget(self.db_update_status)
+        self.db_check=unavailable_button("Check database");self.db_install=unavailable_button("Download / repair database")
+        self.db_rollback=unavailable_button("Restore previous database")
+        for button in (self.db_check,self.db_install,self.db_rollback):body.addWidget(button)
+        layout.addWidget(box)
+        box, body = panel("Application updates")
+        body.addWidget(label("Installed: "+VERSION))
+        self.app_update_status=label("Application updates not checked","muted");body.addWidget(self.app_update_status)
+        self.app_check=unavailable_button("Check application");self.app_install=unavailable_button("Download application update")
+        self.app_restart=unavailable_button("Restart and install")
+        for button in (self.app_check,self.app_install,self.app_restart):body.addWidget(button)
         layout.addWidget(box)
         box, body = panel("Scoring profiles")
         self.profile_picker=choice([p["name"] for p in DEFAULT_PROFILES.values()])
@@ -1140,6 +1162,10 @@ class Window(QMainWindow):
         self.show()
 
     def closeEvent(self, event):
+        if self.updates and self.updates.future is not None:
+            self.statusBar().showMessage("Wait for the current update operation to finish.")
+            event.ignore();return
+        if self.updates:self.updates.close()
         try:
             self.settings.save(geometry=bytes(self.saveGeometry().toBase64()).decode("ascii"))
         except (OSError, ValueError, sqlite3.Error):

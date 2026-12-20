@@ -1,5 +1,5 @@
 """Official manifest and QMPACK verification adapted from Quartermaster Lite src/core/database.py.
-Network installation/update scheduling is Section 10. Package access is read-only.
+Package access is read-only; the update service stages verified downloads.
 """
 from contextlib import contextmanager
 from pathlib import Path
@@ -88,8 +88,7 @@ def atomic_json(path, value):
 class ReferenceDatabase:
     """Read verified local packages. Registry follows Lite's current/previous pattern.
 
-    Local import is a development/offline installation boundary, not an updater.
-    The future official download/update manager can use the same package contract.
+    Local import and the official updater share this installation boundary.
     """
     def __init__(self, root):
         self.folder = Path(root) / "database"
@@ -143,10 +142,14 @@ class ReferenceDatabase:
         self.note = "No verified local database"
         return None
 
-    def install_local(self, source, manifest):
+    def install_local(self, source, manifest, *, repair=False):
         m = manifest_entry(manifest)
         source = Path(source)
-        state = self.state()
+        invalid=False
+        try:state=self.state()
+        except (OSError,ValueError):
+            need(repair and self.pointer.is_file() and not unsafe(self.pointer) and self.pointer.stat().st_size<=LIMIT,"Invalid database registry; explicit repair required")
+            state={"current":None,"previous":None};invalid=True
         current = state["current"]
         if current:
             need(version(m) >= version(current), "Refusing database downgrade")
@@ -175,9 +178,26 @@ class ReferenceDatabase:
                     break
                 except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
                     continue
+        if invalid:
+            backup=self.folder/"installed.invalid.json"
+            need(not unsafe(backup),"Unsafe registry backup")
+            if not backup.exists():
+                with backup.open("xb") as f:f.write(self.pointer.read_bytes());f.flush();os.fsync(f.fileno())
         atomic_json(self.pointer, {"current": m, "previous": prior})
         need(self.load() == m, "Installed package could not be verified")
         return m
+
+    def rollback(self):
+        state=self.state();previous=state["previous"]
+        need(previous is not None,"No previous verified database")
+        verify(self.path(previous),previous)
+        current=state["current"]
+        if current:
+            try:verify(self.path(current),current)
+            except (OSError,ValueError,KeyError,TypeError,sqlite3.Error):current=None
+        atomic_json(self.pointer,{"current":previous,"previous":current})
+        need(self.load()==previous,"Previous database could not be activated")
+        return previous
 
     @contextmanager
     def read(self):

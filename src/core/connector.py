@@ -246,11 +246,11 @@ def validate_domain(name,data,patch,hb):
             need(data[field] is None or isinstance(data[field],dict) and all(id_string(k) and uint(v) for k,v in data[field].items()),"Invalid specialist stock")
 
 
-def validate_snapshot(s,token,region,now):
+def validate_snapshot(s,token,region,now,expected_version=None):
     fields={"schema","connector_version","installation","region","game_version","session","revision","heartbeat_at",
             "status","account","username","resources","resource_at","selected_tank","sections","manual_ack","manual_complete","error"}
     need(isinstance(s,dict) and set(s)==fields,"Invalid snapshot envelope")
-    need(type(s["schema"]) is int and s["schema"]==PROTOCOL and s["connector_version"]==VERSION,
+    need(type(s["schema"]) is int and s["schema"]==PROTOCOL and s["connector_version"]==(expected_version or VERSION),
          "Incompatible connector protocol/version")
     need(s["installation"]==token and s["region"]==region and region in REGIONS,"Wrong connector installation or region")
     need(isinstance(s["game_version"],str) and PATCH.fullmatch(s["game_version"]),"Invalid game version")
@@ -370,7 +370,23 @@ class ConnectorClient:
                 if self.ready() and now-self.request_at>=10:self.send_request()
                 return False
             raw=bounded_read(path,MAX_BYTES);digest=hashlib.sha256(raw).hexdigest()
-            s=validate_snapshot(strict_json(raw),self.token,self.region,now)
+            payload=strict_json(raw)
+            # Without a managed installation require the bundled source
+            # version. Independent official connector updates may use a newer
+            # version, only if the approved manifest supports this protocol/app.
+            registry=self.folder/"installed.json";expected=VERSION;patches=None
+            if registry.exists() or unsafe(registry):
+                from .update_transport import asset,version
+                meta=strict_json(bounded_read(registry,65536))
+                need(isinstance(meta,dict) and "current" in meta,"Invalid connector registry")
+                entry=meta["current"]
+                if entry is not None:
+                    entry=asset(entry,True)
+                    need(version(entry["min_app_version"])<=version(VERSION,True),"Connector requires a newer application")
+                    expected=entry["version"];patches=entry["game_versions"]
+                else:need(isinstance(payload,dict) and payload.get("status")!="garage","Connector was removed")
+            s=validate_snapshot(payload,self.token,self.region,now,expected)
+            need(patches is None or s["game_version"] in patches,"Running connector patch differs from verified installation")
             sid,rev=s["session"],s["revision"]
             if self.last:
                 old_sid,old_rev,old_digest=self.last
