@@ -6,6 +6,7 @@ from itertools import product
 from math import floor, isfinite
 from .compatibility import records, observed, compact_id
 from .suitability import signature
+from .configuration_rules import FieldTrees, vehicle_filter, kpis, project, merit, currency, numeric, field_budget
 from .playstyles import key
 from .affordability import AccountEvidence, installed_quantities, evaluate, loadout_buffer, spending_limits, money
 
@@ -70,15 +71,15 @@ def ammo_allocation(capacity,shots):
 
 class SetupReference:
     def __init__(self,cache):
-        self.cache=cache;self.generation=cache.identity();self.items={};self.contexts={};self.catalog=None
+        self.cache=cache;self.generation=cache.identity();self.items={};self.contexts={};self.catalog=None;self.fields=None
     def check(self):
         if self.cache.identity()!=self.generation:raise ValueError("Reference changed")
     def catalogue(self):
         self.check()
         if self.catalog is not None:return self.catalog
-        saved=self.cache.get("setup_catalogue_v2","all")
+        saved=self.cache.get("setup_catalogue_v6","all")
         if saved is None:
-            defs={r["name"]:children(r["definition"]) for r in self.cache.list("definition") if r["member"].endswith("optional_devices.xml")}
+            defs={r["name"]:children(r["definition"]) for r in self.cache.list("definition") if r["member"].endswith(("optional_devices.xml","equipments.xml"))}
             result={"equipment":[],"consumables":[]}
             with self.cache.reference.read() as pack:
                 for row in records(pack,"native_row_headers"):
@@ -90,12 +91,45 @@ class SetupReference:
                         if not d:continue
                         item["family"]=d.get("groupName") or item["internal"]
                         item["conflicts"]=words(children(d.get("incompatibleTags")).get("installed"))
-                        item["shop"]=item["shop"] and not d.get("notInShop") and bool(money(item["base"])) and not any(k in (money(item["base"]) or {}) for k in ("equipCoin","bpcoin","eventCoin"))
-                        item["effects"]=[{"type":k["name"],**children(k.get("data"))} for k in (d.get("kpi") or {}).get("children",[])]
+                        q=money(item["base"]) or {}
+                        # Deluxe items have a separate bond exchange, not the
+                        # standard credit shop. A reference price is an estimate;
+                        # never treat a reward or upgrade descriptor as a sale.
+                        item["bond_exchange"]=observed((doc.get("descriptor") or {}).get("isDeluxe")) is True and set(q)=={"crystal"}
+                        item["shop"]=item["shop"] and bool(q) and (not d.get("notInShop") or item["bond_exchange"]) and not any(k in q for k in ("equipCoin","bpcoin","eventCoin"))
+                        item["effects"]=kpis(d)
+                        rule=pack.reference("external.equipment."+str(mid))
+                        if rule and rule["value"].get("native_kpi"):
+                            native_kpi=[e for e in rule["value"]["native_kpi"] if e["type"]!="aggregateMul"]
+                            item["effects"]=native_kpi+[e for e in item["effects"] if e["type"]=="classMul"]
+                        script=children(d.get("script"));upgrade=children(script.get("upgradeInfo"))
+                        item["filter"]=d.get("vehicleFilter")
+                        item["archetype"]=d.get("archetype")
+                        item["upgrade"]={"next_id":upgrade.get("upgradedCompDescr"),"cost":currency(upgrade.get("price"))} if upgrade else None
+                        item["level"]=observed((doc.get("descriptor") or {}).get("level"))
+                        item["removable"]=d.get("removable") is True
+                        item["script"]=d.get("script")
                     elif item["internal"] not in NORMAL_CONSUMABLES and not (set(item["tags"]) & {"fuel","stimulator"} and not set(item["tags"]) & {"notForSale","notForRegularSlot","hideIfNotInShop"} and money(item["base"])):continue
+                    if cat=="consumables":
+                        d=defs.get(item["internal"],{});item["effects"]=kpis(d);item["filter"]=d.get("vehicleFilter")
+                        item["conflicts"]=words(children(d.get("incompatibleTags")).get("installed"))
                     result[cat].append(item)
+                # UpgradeInfo is a transaction price, not the replacement item's
+                # shop price. Bounty links use an exact compact ID; experimental
+                # links also have an exact serialised archetype and native level.
+                equipment=result["equipment"]
+                by_id={i["id"]:i for i in equipment}
+                for predecessor in equipment:
+                    up=predecessor.get("upgrade")
+                    if not up or not up.get("cost"):continue
+                    nxt=by_id.get(up.get("next_id"))
+                    if nxt is None and predecessor.get("archetype") and type(predecessor.get("level")) is int:
+                        matches=[i for i in equipment if i.get("archetype")==predecessor["archetype"] and i.get("level")==predecessor["level"]+1 and str(i.get("internal","")).startswith("modernized")]
+                        if len(matches)==1:nxt=matches[0]
+                    if nxt and nxt.get("family")==predecessor.get("family"):
+                        nxt.setdefault("upgrade_sources",[]).append({"id":predecessor["id"],"name":predecessor["name"],"cost":up["cost"]})
                 rules={r["id"]:json.loads(pack.value(r["parameters_json"])) for r in records(pack,"data_rules")}
-            saved=self.cache.store_derived("setup_catalogue_v2","all",{"items":result,"rules":rules},self.generation)
+            saved=self.cache.store_derived("setup_catalogue_v6","all",{"items":result,"rules":rules},self.generation)
         self.catalog=saved
         return saved
     def item(self,category,native,mid):
@@ -105,6 +139,11 @@ class SetupReference:
             doc=rows[0] if len(rows)==1 else {}
             self.items[k]=item_from(doc,category,mid)
         return dict(self.items[k])
+    def field_plan(self,vehicle,c,weights,attrs):
+        if self.fields is None:self.fields=FieldTrees(self.cache.list("definition"))
+        candidates=c.get("field_tree_candidates") or []
+        tree=self.cache.get("definition",candidates[0]) if len(candidates)==1 else None
+        return self.fields.plan(vehicle,tree,weights,attrs)
     def context(self,tank):
         self.check()
         if tank not in self.contexts:
@@ -114,32 +153,70 @@ class SetupReference:
             fit=self.cache.get("fit_profile",c.get("fit_profile")) or {}
             self.contexts[tank]=(c,native,fit.get("entries",[]))
         return self.contexts[tank]
-    def ammunition(self,native,modules):
+    def ammunition(self,native,modules,weights=None,extra_capacity=0,actual_capacity=None):
         sig=signature(modules);matches=[]
-        if sig is None:return None
+        if sig is None:return []
         for group in native.get("turret_groups") or []:
             for t in group:
                 if observed((t.get("turret") or {}).get("compactDescr"))!=sig[4]:continue
                 for gun in t.get("guns") or []:
                     if observed(gun.get("compactDescr"))==sig[5]:matches.append(gun)
-        if len(matches)!=1:return None
-        g=matches[0];alloc=ammo_allocation(observed(g.get("maxAmmo")),g.get("shots"))
-        return [{**self.item("ammunition","ammunition",mid),"count":n} for mid,n in alloc] if alloc else None
+        if len(matches)!=1:return []
+        g=matches[0];capacity=observed(g.get("maxAmmo"));shots=g.get("shots") or []
+        if type(actual_capacity) is int and actual_capacity>0:capacity=actual_capacity
+        elif type(capacity) is int:capacity+=extra_capacity
+        alloc=ammo_allocation(capacity,shots)
+        if not alloc:return []
+        inventory={s["shell_id"]:self.item("ammunition","ammunition",s["shell_id"]) for s in shots}
+        byid={s["shell_id"]:s for s in shots}
+        def value(mid):
+            sh=byid[mid]["shot"];pen=observed(sh.get("piercingPower"));speed=observed(sh.get("speed"))
+            return (pen[-1] if isinstance(pen,list) and pen else None,speed)
+        def utility(mid):
+            pen,speed=value(mid)
+            if numeric(pen) is None or numeric(speed) is None:return None
+            pmax=max([numeric(value(i)[0]) or 1 for i in byid]);vmax=max([numeric(value(i)[1]) or 1 for i in byid])
+            return (weights or {}).get("pen",0)*pen/pmax+(weights or {}).get("velocity",0)*speed/vmax
+        def bundle(a):
+            return [{**inventory[mid],"count":n,"shell_kind":observed(byid[mid]["shell"].get("kind"))} for mid,n in a if n>0]
+        variants=[(0.,bundle(alloc))]
+        # Preserve the published HE/special-purpose allotment, vary the main
+        # anti-armour allocation in explicit 10% capacity increments. This is a
+        # recommendation policy, not game data; budgets determine premium use.
+        main=max(alloc,key=lambda x:x[1]);base=utility(main[0])
+        if base is not None and observed(byid[main[0]]["shell"].get("kind")) not in ("HIGH_EXPLOSIVE","HIGH_EXPLOSIVE_STUN"):
+            for mid in byid:
+                u=utility(mid)
+                if mid==main[0] or u is None or u<=base or observed(byid[mid]["shell"].get("kind")) in ("HIGH_EXPLOSIVE","HIGH_EXPLOSIVE_STUN"):continue
+                for fraction in (0.1,0.2,0.3):
+                    n=min(main[1]-1,max(1,round(capacity*fraction)))
+                    if n<=0:continue
+                    a=dict(alloc);a[main[0]]-=n;a[mid]=a.get(mid,0)+n
+                    variants.append(((u-base)*n/capacity,bundle(a.items())))
+        return sorted(variants,key=lambda x:-x[0])
 
-def fitting_sets(items,entries,slots,weights,*,mounted=None,allow_new=True,beam=20):
+def fitting_sets(items,entries,slots,weights,*,mounted=None,allow_new=True,beam=30,attrs=None,vehicle=None,upgraded=False):
     """Bounded alternatives, retain occupied slots (no assumed demount cost)."""
     lookup={i["id"]:i for i in items};allowed={(r["slot"],r["item_id"]) for r in entries if r["category"]=="equipment" and r["allowed"]}
     choices=[(0.,[])]
+    def benefit(i,categories):
+        return merit(attrs,[{**i,"slot_categories":categories}],weights) if attrs is not None else alignment(i,weights,categories)
+    def utility(i,categories):
+        # Include conditional/aggregate evidence in ordering only, separate from ordinary projection.
+        residual={**i,"effects":[e for e in i.get("effects",[]) if e.get("type")=="aggregateMul"]}
+        return benefit(i,categories)+alignment(residual,weights,categories)
     for slot in slots:
         index=slot["index"];categories=(slot.get("slot") or {}).get("categories",[])
         existing=mounted[index] if mounted is not None and index<len(mounted) else None
         if existing:
             mid=existing.get("id");item=lookup.get(mid,dict(id=mid,name=str(mid),category="equipment",count=1,shop=False))
-            opts=[(alignment(item,weights,categories),{**item,"slot":index,"slot_categories":categories,"retained":True})]
+            opts=[(utility(item,categories),{**item,"slot":index,"slot_categories":categories,"retained":True})]
+            if allow_new and item.get("removable"):
+                opts.extend((utility(i,categories),{**i,"slot":index,"slot_categories":categories,"free_removal":mid}) for i in items if i["id"]!=mid and (index,i["id"]) in allowed and (not upgraded or vehicle_filter(i.get("filter"),vehicle) is True) and utility(i,categories)>0)
         else:
             opts=[(0.,None)]
             if allow_new:
-                opts.extend((alignment(i,weights,categories),{**i,"slot":index,"slot_categories":categories}) for i in items if (index,i["id"]) in allowed and alignment(i,weights,categories)>0)
+                opts.extend((utility(i,categories),{**i,"slot":index,"slot_categories":categories}) for i in items if (index,i["id"]) in allowed and (not upgraded or vehicle_filter(i.get("filter"),vehicle) is True) and utility(i,categories)>0)
         expanded=[(s+v,rows+([i] if i else [])) for s,rows in choices for v,i in opts if not i or all(compatible(i,j) for j in rows)]
         # Keep diverse cheap/owned alternatives as well as high-alignment ones.
         def price(rows):return sum((money(i.get("base")) or {}).get("credits",0) for i in rows)
@@ -148,17 +225,22 @@ def fitting_sets(items,entries,slots,weights,*,mounted=None,allow_new=True,beam=
         choices=list({tuple(i["id"] for i in r):(s,r) for s,r in high[:beam]+cheap[:beam]}.values())
     return sorted(choices,key=lambda x:(-x[0],-len(x[1])))
 
-def consumable_sets(items,entries):
+def consumable_sets(items,entries,weights=None,attrs=None):
     allowed={(r["slot"],r["item_id"]) for r in entries if r["category"]=="consumables" and r["allowed"]}
     slots=sorted({s for s,i in allowed if any(x["id"]==i for x in items)})
     if not slots:return []
-    opts=[[i for i in items if i["internal"] in NORMAL_CONSUMABLES and (s,i["id"]) in allowed] for s in slots]
+    opts=[[i for i in items if (s,i["id"]) in allowed] for s in slots]
     sets=[]
     for rows in product(*opts):
-        families=[next((k for k in ("repairkit","medkit","extinguisher") if k in i["tags"]),None) for i in rows]
+        families=[next((k for k in ("repairkit","medkit","extinguisher","fuel","stimulator") if k in i["tags"]),None) for i in rows]
         if None in families or len(set(families))!=len(families):continue
-        sets.append((sum("premium_equipment" in i["tags"] for i in rows),[{**i,"slot":s} for s,i in zip(slots,rows)]))
-    return sorted(sets,key=lambda x:-x[0])
+        if len(slots)>=2 and not {"repairkit","medkit"}.issubset(families):continue
+        # Ordinary safety supplies are retained; the third slot compares mobility
+        # KPI gains to the automatic extinguisher. Crew bonus awaits Section 07.
+        base=sum("premium_equipment" in i["tags"] for i in rows)/1000
+        score=base+merit(attrs or {},rows,weights or {})
+        sets.append((score,[{**i,"slot":s} for s,i in zip(slots,rows)]))
+    return sorted({tuple(sorted(i["id"] for i in rows)):(score,rows) for score,rows in sets}.values(),key=lambda x:-x[0])
 
 class SetupService:
     def __init__(self,cache,scorer):
@@ -174,6 +256,7 @@ class SetupService:
         p=self.scorer.profiles.get(key(subrole));weights=role_weights(p)
         options=self.scorer.module_options(tank,key(subrole))
         if not options:raise ValueError("No sufficiently covered compatible module preview for this role")
+        projector=self.scorer.setup_projector(tank,key(subrole))
         c,native,entries=self.ref.context(tank);cat=self.ref.catalogue();stock=(c.get("stock_context") or {}).get("stock_modules")
         slots=native.get("slots") or [];slots=[s for s in slots if type(s.get("index")) is int and not s.get("dynamic")]
         evidence=AccountEvidence(state,self.cache.reference.active["game_version"]);live=evidence.vehicle(tank)
@@ -182,55 +265,101 @@ class SetupService:
         progress=(state or {}).get("progression") or {};route=progress.get("route") or [];step=route[0] if route and isinstance(route[0],dict) else {}
         active=bool(progress.get("target"));active_buffer=step.get("wallet_buffer");objective=step.get("credit_cost")
         # Until Section 08 supplies the route reserve, active-route spending is unknown.
-        notes=["Module score is an upgraded historical preview; equipment ordering uses individual role-aligned effects, not a combined suitability formula.",
-               "Ammunition uses the observed default gun mix. Crew planning is Section 07; food/fuel and full field-modification effects are not yet scored.",
-               "Occupied equipment is retained in Available; no unverified demount or experimental upgrade is assumed."]
+        notes=["Module score is a historical preview; ordinary supported equipment and field KPIs are composed into an advisory performance projection, not live combined-stat proof.",
+               "Ammo compares observed penetration and velocity while preserving the reference special-purpose allocation; planner considers up to 30% replacement. Crew food is assessed in Section 07.",
+               "Available retains non-free-removable equipment unless a verified removal transaction is supplied. Depot bounty/experimental upgrades use captured upgrade prices and the exact native currency."]
         if vehicle["researchable"] and cat["rules"].get("load",{}).get("suspension_load_restriction") is False:
             notes.append("Published researchable-vehicle rule excludes suspension load restrictions; historical component checks still are not live compatibility.")
         else:notes.append("Suspension load compatibility not verified.")
-        if c.get("field_tree_candidates"):notes.append("Exact field-tree candidate(s) recorded; unlocked levels, choices and effects unverified.")
-        else:notes.append("Field modification tree/choice not verified for this tank.")
-        cs=consumable_sets(cat["items"]["consumables"],entries)
+        # Static field tree resolved from exact role tags or Tier XI file path.
+        if vehicle["tier"]>=6:notes.append("Field modification plan and unlock costs shown separately; live unlocked/purchased state is not exposed by the connector yet.")
         special=[i["name"] for i in cat["items"]["consumables"] if i["internal"] not in NORMAL_CONSUMABLES and any(r["category"]=="consumables" and r["allowed"] and r["item_id"]==i["id"] for r in entries)]
-        if special:notes.append("Stock-fit food/fuel alternatives (not included in priced basket; trade-off effects unverified): "+", ".join(special))
-        fallback=None;partial=None;selected=None
+        if special:notes.append("Stock-fit food/fuel alternatives (food requires crew engine): "+", ".join(special))
+        fallback=None;partial=None;selected=None;best_result=None;best_key=None
         for option in options:
             sig=signature(option["modules"])
             if not sig:continue
             stock_fit=sig==signature(stock)
             available=mode=="Available"
             modules=[{**self.ref.item(category,native_cat,mid),"unlock":True} for (category,native_cat),mid in zip(MODULES,sig)]
-            ammo=self.ref.ammunition(native,option["modules"])
+            attrs=option["attrs"];field=self.ref.field_plan(vehicle,c,weights,attrs)
+            extra_ammo=sum(int(numeric(e.get("value")) or 0) for m in field["effects"] for e in m["effects"] if e.get("name")=="additionalShellAmmoCapacity" and e.get("type")=="add") if not available else 0
+            actual_capacity=(live or {}).get("ammo_capacity") if available and owned and ((live.get("modules") or {}).get("gun") or {}).get("id")==sig[5] and ((live.get("modules") or {}).get("turret") or {}).get("id")==sig[4] else None
+            ammo_choices=self.ref.ammunition(native,option["modules"],weights,extra_ammo,actual_capacity)
+            cs=consumable_sets(cat["items"]["consumables"],entries,weights,attrs)
             mounted=live.get("equipment") if available and owned else None
-            allow_new=not available or stock_fit and (known_unowned or owned and isinstance(mounted,list) and len(mounted)==len(slots) and all(i is None or i.get("id") in {e["id"] for e in cat["items"]["equipment"]} for i in mounted))
-            equipment=fitting_sets(cat["items"]["equipment"],entries,slots,weights,mounted=mounted,allow_new=allow_new)
+            allow_new=not available or (known_unowned or owned and isinstance(mounted,list) and len(mounted)==len(slots) and all(i is None or i.get("id") in {e["id"] for e in cat["items"]["equipment"]} for i in mounted))
+            # Actual mounted slot categories override stock observations for Available.
+            fit_slots=slots
+            if available and owned and isinstance(live.get("equipment_slots"),list):
+                observed_slots=live["equipment_slots"]
+                if len(observed_slots)==len(slots) and all(isinstance(x.get("slot"),dict) and isinstance(x["slot"].get("categories"),list) for x in observed_slots):fit_slots=observed_slots
+            if not available and field.get("slot"):
+                # Only one extra category can be selected. Test that slot against
+                # all four recorded category choices; never assign multiple new bonuses.
+                empty_slots=[x for x in fit_slots if not (x.get("slot") or {}).get("categories")]
+                slot_variants=[fit_slots]+[[{**x,"slot":{**(x.get("slot") or {}),"categories":[category]}} if x["index"]==empty_slots[0]["index"] else x for x in fit_slots] for category in ("firepower","mobility","survivability","stealth")] if empty_slots else [fit_slots]
+            else:slot_variants=[fit_slots]
+            equip_items=[{**i,"vehicle_class":vehicle["class"],"stationary":p["name"] in ("Passive Scout","Concealed Sniper","Defensive Fighter")} for i in cat["items"]["equipment"]]
+            if available and (known_unowned or owned) and evidence.resources():
+                mounted_ids={i["id"] for i in (mounted or []) if i}
+                def obtainable(i):
+                    if i["id"] in mounted_ids or (evidence.depot("equipment",i["id"]) or 0)>0:return True
+                    if any((evidence.depot("equipment",u["id"]) or 0)>0 for u in i.get("upgrade_sources",[])):return True
+                    if not i["shop"]:return False
+                    quote,_=evidence.quote(i["id"],i["base"])
+                    if not quote:return False
+                    if quote.get("gold",0)>max(0,evidence.resources().get("gold",0)-settings["gold_buffer"]) or quote.get("gold",0) and not settings["gold_enabled"]:return False
+                    if quote.get("crystal",0)>evidence.resources().get("bonds",0):return False
+                    return True
+                equip_items=[i for i in equip_items if obtainable(i)]
+            equipment=[a for variant in slot_variants for a in fitting_sets(equip_items,entries,variant,weights,mounted=mounted,allow_new=allow_new,attrs=attrs,vehicle=vehicle,upgraded=not stock_fit)]
+            equipment.sort(key=lambda a:-a[0])
             included={(cat,mid) for (cat,_),mid in zip(MODULES,signature(stock) or ())} if known_unowned else set()
             tank_item=[dict(id=tank,name=vehicle["name"],category="vehicle",count=1,base=vehicle["base_buy"],unlock=True)] if known_unowned else []
             for eq_score,eq in equipment or [(0,[])]:
                 for con_score,con in cs or [(0,[])]:
+                  projected,unsupported=project(attrs,eq+con+(field["effects"] if not available else []))
+                  potential=projector(option,projected)
+                  for ammo_score,ammo in ammo_choices or [(0,None)]:
                     items=tank_item+modules+(ammo or [])+eq+con
                     selected_buffer,buffer_quality=loadout_buffer(settings,evidence if available else AccountEvidence(),items) if ammo is not None and cs else (None,"unavailable")
                     limits=spending_limits(settings,evidence.resources().get("credits"),selected_buffer,
                                            active=active,active_buffer=active_buffer,objective_cost=objective)
                     priced=evaluate(items,evidence,settings,limits,installed=installed,included=included) if available else None
-                    complete=bool(ammo is not None and cs and len(eq)==len(slots) and entries and (stock_fit or not slots))
+                    complete=bool(ammo is not None and cs and len(eq)==len(slots) and entries and (stock_fit or all(i.get("retained") or vehicle_filter(i.get("filter"),vehicle) is True for i in eq)))
                     basket_affordable=priced["affordable"] if priced else None
                     if available and (not (known_unowned or owned) or not complete):
                         if priced["affordable"] is True:priced["affordable"]=None
                         priced["unknown"].append("Ownership or complete fitting evidence unavailable")
                     result=dict(tank=vehicle,role=p["role"],subrole=p["name"],mode=mode,score=option["score"],coverage=option["coverage"],
                                 items=items,priced=priced,buffer=selected_buffer,buffer_quality=buffer_quality,
-                                stock_fit=stock_fit,complete=complete,notes=notes,watch_ids=list(dict.fromkeys([tank]+[i["id"] for i in items])),
-                                slot_suggestions=[(i["slot"],i["categories"]) for i in eq if not i.get("slot_categories") and vehicle["tier"]>=6 and i.get("categories")])
-                    if not available:return result
+                                stock_fit=stock_fit,complete=complete,notes=notes,field_plan=field,watch_ids=list(dict.fromkeys([tank]+[i["id"] for i in items])),
+                                slot_suggestions=[(i["slot"],i["slot_categories"]) for i in eq if i.get("slot_categories") and not any(s["index"]==i["slot"] and (s.get("slot") or {}).get("categories") for s in slots) and field.get("slot")])
+                    result["projected_attrs"]=projected;result["unsupported_effects"]=unsupported
+                    # Evaluate equipment + consumable + field effects as one profile
+                    # estimate against the same module reference. Account restrictions
+                    # affect choice, not scoring weights.
+                    result["projected_score"]=potential
+                    rank=(complete,potential if potential is not None else option["score"],eq_score+con_score+ammo_score)
+                    if not available:
+                        if best_key is None or rank>best_key:best_key=rank;best_result=result
+                        continue
                     if fallback is None:fallback=result
                     if partial is None and basket_affordable is True:partial=result
                     if not evidence.resources() or not (known_unowned or owned):return fallback
-                    if priced["affordable"] is True:
-                        selected=result;break
-                if selected:break
-            if selected:break
-        if selected:return selected
+                    if priced["affordable"] is True and (best_key is None or rank>best_key):
+                        best_key=rank;selected=result
+                  # Price only alternatives that can materially compete; no early
+                  # claim of global optimum over untested equipment combinations.
+
+        if best_result:return best_result
+        if selected:
+            budget=selected["priced"];actual=field_budget(selected["field_plan"],live,budget["limits"].get("credits"),(live or {}).get("xp"),budget.get("free_xp_available"),budget["total"].get("credits",0))
+            selected["field_budget"]=actual
+            if actual["status"]=="known_state" and actual["credits"]:
+                budget["total"]["credits"]=budget["total"].get("credits",0)+actual["credits"]
+            return selected
         if partial:
             partial["notes"]=partial["notes"]+["A partial basket fits the known budget; missing fitting/research information prevents a complete affordability claim."]
             return partial

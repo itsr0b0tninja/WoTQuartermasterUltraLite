@@ -8,7 +8,7 @@ import json
 from .database import encode, decode
 from .qmpack import PackError
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 NATIONS = ("USSR","Germany","USA","China","France","UK","Japan","Czechoslovakia","Sweden","Poland","Italy")
 CLASSES = {"lighttank","mediumtank","heavytank","at-spg","spg"}
 NATIVE_CATEGORIES = {"vehicles","vehicle_context","chassis","turrets","guns","engines","radios",
@@ -119,9 +119,10 @@ def projection(pack):
             if vid:
                 crew_files[row["file_record"]].add(vid)
     crew_fields = []
+    tag_fields = []
     for row in records(pack, "data_file_fields"):
-        if row["record_id"] in crew_files and row["field"] == "crew" and row["status"] == "file_value":
-            crew_fields.append(row)
+        if row["record_id"] in crew_files and row["field"] in ("crew","tags") and row["status"] == "file_value":
+            (crew_fields if row["field"]=="crew" else tag_fields).append(row)
             if type(row["value_json"]) is int:
                 needed.add(row["value_json"])
 
@@ -165,13 +166,19 @@ def projection(pack):
             entry(vid)["crew_evidence"].append({"file_record":row["record_id"],"path":row["path"],
                                                 "definition":val(row["value_json"]),"status":row["status"]})
 
-    # Tree assignments only where the captured vehicle-specific file name matches exactly.
-    # Generic role trees remain available but no guessed mapping to game roles is made.
+    # Exact vehicle-file tags and actual tree member paths, never the advisor sub-role.
+    game_tags=defaultdict(set)
+    for row in tag_fields:
+        tags=val(row["value_json"])
+        if isinstance(tags,str):
+            for vid in crew_files[row["record_id"]]:game_tags[vid].update(tags.split())
     tree_candidates = defaultdict(list)
     for row in definitions:
         if "/veh_skill_configs/" in row["member"] and row["member"].endswith("_tree.xml"):
+            tree_candidates[row["member"].rsplit("/",1)[-1].removesuffix("_tree.xml")].append(row["id"])
+        elif row["member"].endswith("/post_progression/trees.xml") and row["name"].startswith("role_"):
             tree_candidates[row["name"]].append(row["id"])
-        yield "definition", str(row["id"]), {k:row[k] for k in ("area","name","local_id","member","path","sha256")} | {
+        yield "definition", str(row["id"]), {k:row[k] for k in ("id","area","name","local_id","member","path","sha256")} | {
             "definition":val(row["definition_json"])}
     for (category, key), ids in identities.items():
         yield "native:"+category, key, ids
@@ -202,8 +209,10 @@ def projection(pack):
                        collectible=observed(ident.get("isCollectible")), base_buy=doc.get("base_buy"),
                        native_row=rid, quality="published_reference")
         vehicle["researchable"] = eligible(vehicle, targets)
-        if isinstance(internal, str):
-            entry(vid)["field_tree_candidates"] = tree_candidates.get(internal.split(":")[-1], [])
+        tags=sorted(game_tags[vid]);vehicle["game_tags"]=tags
+        roles=[t for t in tags if t.startswith("role_")]
+        tree_key=internal.split(":")[-1] if isinstance(internal,str) and vehicle["tier"]==11 else roles[0] if vehicle["tier"] in (6,7,8,9,10) and len(roles)==1 else None
+        if tree_key:entry(vid)["field_tree_candidates"] = tree_candidates.get(tree_key, [])
         yield "vehicle", str(vid), vehicle
     for vid, data in by_vehicle.items():
         yield "compatibility", str(vid), data

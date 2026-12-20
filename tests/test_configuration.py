@@ -1,6 +1,7 @@
 import os,tempfile,unittest
 from pathlib import Path
 from src.core.configuration import ammo_allocation,compatible,SetupService
+from src.core.configuration_rules import FieldTrees,project,kpis,vehicle_filter,field_budget
 from src.core.affordability import spending_limits, evaluate, AccountEvidence, precious_allowed
 from src.core.foundation import DEFAULTS
 from src.core.database import Database
@@ -31,6 +32,42 @@ class CostTests(unittest.TestCase):
         def shot(i,p):return dict(shell_id=i,shot={"defaultPortion":{"status":"observed","value":p}})
         self.assertEqual(ammo_allocation(7,[shot(1,.5),shot(2,.3),shot(3,.2)]),[(1,4),(2,2),(3,1)])
         self.assertFalse(compatible({"id":1,"tags":["rammer"]},{"id":2,"conflicts":["rammer"]}))
+    def test_class_specific_camo_and_combined_ordinary_effects(self):
+        item={"vehicle_class":"lightTank","effects":[{"type":"classMul","name":"vehicleCamouflage","value":"1.06","vehicleTypes":"lightTank mediumTank"},
+                 {"type":"classMul","name":"vehicleCamouflage","value":"1.03","vehicleTypes":"SPG"}]}
+        a,u=project({"still":15.96,"moving":11.97,"firecamo":3.79848,"hp":100},[item])
+        self.assertAlmostEqual(a["still"],21.96);self.assertAlmostEqual(a["moving"],17.97)
+        self.assertAlmostEqual(a["firecamo"],5.22648)
+        a,u=project({"hp":100},[{"effects":[{"name":"vehicleStrength","type":"mul","value":1.1}]},{"effects":[{"name":"vehicleStrength","type":"mul","value":1.2}]}])
+        self.assertAlmostEqual(a["hp"],132)
+    def test_upgrade_consumes_predecessor_and_raw_currency_once(self):
+        class E:
+            live=True
+            def depot(self,cat,mid):return 1 if mid==10 else 0
+            def quote(self,*a,**k):return None,"unavailable"
+            def resources(self):return {}
+            def section(self,name):return {"equipCoin":400}
+            def unlocked(self,*a):return True
+        item={"id":11,"category":"equipment","name":"upgraded","count":1,"shop":False,
+              "upgrade_sources":[{"id":10,"name":"base","cost":{"equipCoin":400}}]}
+        r=evaluate([item],E(),DEFAULTS,{"credits":0})
+        self.assertTrue(r["affordable"]);self.assertEqual(r["total"],{"equipCoin":400})
+        r=evaluate([item,item],E(),DEFAULTS,{"credits":0})
+        self.assertFalse(r["affordable"])
+    def test_field_budget_existing_state_and_conservative_forecast(self):
+        choice={"name":"option A","cost":{"credits":20}}
+        plan={"status":"reference_plan","root":1,"steps":[
+            {"id":1,"name":"first","unlocks":[2],"cost":{"xp":50}},
+            {"id":2,"name":"second","unlocks":[],"cost":{"xp":60},"choice":choice,"choices":[choice]}]}
+        state={"inventory_id":7,"elite":True}
+        r=field_budget(plan,state,100,100,10,70)
+        self.assertEqual(r["status"],"from_zero_forecast")
+        self.assertEqual((r["credits"],r["combat_xp"],r["free_xp"]),(20,100,10))
+        state["field_modification_status"]={"unlocked_steps":[1,2],"choices":{"2":"option A"}}
+        r=field_budget(plan,state,100,0,0)
+        self.assertEqual(r["status"],"known_state");self.assertEqual(r["steps"],[])
+        state["field_modification_status"]["choices"]["2"]="invalid"
+        self.assertEqual(field_budget(plan,state,100,100,10)["status"],"from_zero_forecast")
     def test_unknown_prices_are_not_free(self):
         r=evaluate([dict(id=1,category="equipment",count=1,name="unknown",base=None)],AccountEvidence(),DEFAULTS,{"credits":None})
         self.assertIsNone(r["affordable"]);self.assertIsNone(r["rows"][0]["cost"])
@@ -43,6 +80,17 @@ class ActualSetupTests(unittest.TestCase):
             ref=ReferenceDatabase(d);ref.install_local(manifest.parent/m["name"],m)
             cache=CompatibilityCache(Database(d),ref);cache.ensure()
             service=SetupService(cache,Suitability(cache))
+            # Audit coverage, not just a single success: all eligible VI–XI
+            # vehicles have resolvable tree, action definitions and price rows.
+            fields=FieldTrees(cache.list("definition"));verified=0
+            for v in cache.vehicles(researchable=True):
+                if v["tier"]<6:continue
+                c=cache.get("compatibility",v["id"])["field_tree_candidates"]
+                self.assertEqual(len(c),1,v["name"])
+                plan=fields.plan(v,cache.get("definition",c[0]),{"view":1},{"view":380.})
+                self.assertEqual(plan["status"],"reference_plan",(v["name"],plan.get("unknown")))
+                self.assertIsNotNone(plan["xp"]);verified+=1
+            self.assertEqual(verified,330)
             best=service.calculate(58961,"Passive Scout","Best",DEFAULTS)
             self.assertEqual(sum(i["count"] for i in best["items"] if i["category"]=="ammunition"),30)
             eq=[i for i in best["items"] if i["category"]=="equipment"]
@@ -50,6 +98,15 @@ class ActualSetupTests(unittest.TestCase):
             self.assertTrue(all(compatible(a,b) for n,a in enumerate(eq) for b in eq[n+1:]))
             self.assertEqual(len([i for i in best["items"] if i["category"]=="consumables"]),3)
             self.assertIsNotNone(best["buffer"])
+            self.assertEqual(best["field_plan"]["xp"],224000)
+            self.assertEqual(best["field_plan"]["tree"],"role_LT_scout")
+            self.assertEqual(best["field_plan"]["slot"]["step"],6)
+            self.assertIsNotNone(best["projected_score"])
+            self.assertGreaterEqual(len(best["field_plan"]["steps"]),13)
+            catalogue=service.ref.catalogue()["items"]["equipment"]
+            self.assertEqual(len(catalogue),89)
+            self.assertTrue(any(i.get("upgrade_sources") for i in catalogue))
+            self.assertTrue(any(e.get("type")=="classMul" for i in catalogue for e in i["effects"]))
             available=service.calculate(58961,"Passive Scout","Available",DEFAULTS)
             self.assertIsNot(available["priced"]["affordable"],True)
             # Simulated current connector snapshot with all stock modules installed.

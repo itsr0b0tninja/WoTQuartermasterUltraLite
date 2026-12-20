@@ -276,8 +276,18 @@ class Suitability:
         for candidate in configs.get(tank_id,[]):
             potential=score(v,candidate,ref,p)
             if potential and potential["coverage"]>=MIN_COVERAGE:
-                results.append({**potential,"attrs":candidate["attrs"],"stock":candidate["stock"],"native_row":candidate.get("native_row")})
+                results.append({**potential,"attrs":candidate["attrs"],"stock":candidate["stock"],"native_row":candidate.get("native_row"),"casemate":candidate["casemate"]})
         return sorted(results,key=lambda r:(-r["score"],-r["coverage"],signature(r["modules"]) or ()))
+
+    def setup_projector(self,tank_id,profile_id):
+        """Freeze peer set once per setup job, no SQLite queries per basket."""
+        p=self.profiles.get(profile_id);ref=self._setup_refs.get((self.generation(),profile_id,digest(p)))
+        vehicles,_=self.model();v=vehicles.get(tank_id)
+        def preview(option,attrs):
+            if ref is None or v is None:return None
+            r=score(v,{"attrs":attrs,"casemate":option["casemate"],"modules":option["modules"]},ref,p)
+            return r["score"] if r else None
+        return preview
 
     def top(self,profile_id,mode,tiers,nation=None):
         if not tiers or any(type(t) is not int or not 1<=t<=11 for t in tiers):raise ValueError("Select at least one tier")

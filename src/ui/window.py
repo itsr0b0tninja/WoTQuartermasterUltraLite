@@ -631,7 +631,7 @@ class Window(QMainWindow):
         if not self.setup_service:return None
         e=AccountEvidence(state,self.reference_cache.reference.active["game_version"])
         return (e.live,e.resources(),e.vehicle(self.setup_tank.current_data()),e.section("depot"),
-                e.section("research"),e.section("priority_prices"),(state or {}).get("progression"))
+                e.section("research"),e.section("priority_prices"),e.section("other_resources"),(state or {}).get("progression"))
 
     def refresh_setup_evidence(self,state):
         if self.setup_last is not None and self.setup_mode.currentText()=="Available":
@@ -666,7 +666,8 @@ class Window(QMainWindow):
             return ", ".join(f"{v:,} { {'crystal':'bonds'}.get(k,k) }" for k,v in value.items()) or "0"
         lines=[f"{r['tank']['name']} — {r['subrole']} ({r['mode']})",
                f"Module preview: {r['score']:.1f}% | evidence coverage {r['coverage']:.0f}%",
-               "Historical stock fitting" if r["stock_fit"] else "Upgraded fitting: new equipment compatibility unverified",
+               (f"Modeled configuration preview (crew excluded): {r['projected_score']:.1f}%" if r.get("projected_score") is not None else "Configuration projection unavailable"),
+               "Historical stock fitting" if r["stock_fit"] else "Upgraded fitting: native component checks and vehicle filters; live fit not observed",
                "Full-loadout credit buffer: "+("unknown" if r["buffer"] is None else f"{r['buffer']:,}")+" ("+r["buffer_quality"]+")"]
         if r["priced"]:
             p=r["priced"]
@@ -676,6 +677,7 @@ class Window(QMainWindow):
                       "Immediate objective reserve: "+coins(None if p["limits"]["objective_reserved"] is None else {"credits":p["limits"]["objective_reserved"]})]
             for row in p["rows"]:
                 lines.append(f"{row['category']} — {row['name']} ×{row['count']} | mounted {row['mounted']}, included {row['included']}, depot {row['depot']}, buy {row['purchase']} | {coins(row['cost'])} ({row['price_source']})")
+                if row.get("upgrade"):lines.append("  Upgrade from depot: "+row["upgrade"]["name"]+" | "+coins(row["upgrade"]["cost"]))
             lines.extend(p["blocked"]+p["unknown"])
         else:
             for item in r["items"]:
@@ -683,8 +685,28 @@ class Window(QMainWindow):
                 if "slot" in item:category+=f" slot {item['slot']+1}"
                 cats=", ".join(item.get("slot_categories",[]))
                 lines.append(f"{category} — {item['name']} ×{item['count']}"+(f" | {cats} slot" if cats else ""))
+        field=r.get("field_plan") or {}
+        if field.get("status") not in (None,"not_applicable"):
+            lines.append("Field modifications — reference ideal plan; existing unlocks and paid choices not yet observed")
+            if field.get("tree"):lines.append("Game tree: "+field["tree"])
+            if field.get("xp") is not None:lines.append(f"From zero: {field['xp']:,} XP + {field['credits']:,} credits (not included in current Available basket)")
+            for step in field.get("steps",[]):
+                choice=step.get("choice")
+                title=(choice.get("label") or choice["name"]) if choice else (step.get("label") or step["name"])
+                if step["type"]=="pair_modification" and choice is None:title+=" (leave neutral)"
+                lines.append(f"Step {step['id']} — {title} | {coins(step['cost'])}"+(f" + {coins(choice['cost'])}" if choice else ""))
+                if choice or step.get("effects"):
+                    lines.append("  "+", ".join(f"{e.get('name')}: {e.get('type')} {e.get('value')}" for e in step["effects"]))
+            lines.extend(field.get("unknown",[]))
+            budget=r.get("field_budget") or {}
+            if budget.get("status")=="from_zero_forecast":
+                lines.append(f"Conditional field spend from zero after loadout: {budget['credits']:,} credits; {budget['combat_xp']:,} combat XP; {budget['free_xp']:,} free XP — verify existing unlocks first")
+            elif budget.get("status")=="known_state":
+                lines.append(f"Incremental field spend included: {budget['credits']:,} credits; {budget['combat_xp']:,} combat XP; {budget['free_xp']:,} free XP")
         for slot,categories in r.get("slot_suggestions",[]):
-            lines.append(f"Slot {slot+1}: candidate specialisation {', '.join(categories)} (unlock and price unverified)")
+            unlock=field.get("slot") or {}
+            lines.append(f"Slot {slot+1}: candidate specialisation {', '.join(categories)} — field step {unlock.get('step','?')} ({coins(unlock.get('cost'))} XP unlock evidence, current state unknown)")
+        if r.get("unsupported_effects"):lines.append("Effects not included in modeled combined score: "+", ".join(r["unsupported_effects"]))
         lines.extend(r["notes"])
         if not r["complete"]:lines.append("Partial setup: complete compatibility/loadout not established.")
         self.setup_results.setText("\n".join(lines))

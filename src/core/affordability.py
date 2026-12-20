@@ -57,7 +57,7 @@ class AccountEvidence:
             return None
         # At connection, reject samples beyond the intended cadence plus grace.
         age=(self.quality.get("heartbeat_at") or 0)-(record.get("synced_at") or 0)
-        limit=85 if name in ("garage","configuration","depot","crew","barracks","research","ownership","discounts") else 20
+        limit=85 if name in ("garage","configuration","depot","crew","barracks","research","ownership","discounts","other_resources") else 20
         if self.live and not -5<=age<=limit:return None
         return record.get("data")
     def resources(self):
@@ -140,22 +140,39 @@ def evaluate(items,evidence,settings,limits,*,installed=None,included=None):
         used=min(need,depot or 0)
         if depot is not None:stock[key]-=used
         buy=need-used
+        transaction=None
+        # When the desired tier cannot be mounted from stock, price the exact
+        # upgrade action on a held predecessor before proposing acquisition.
+        # A predecessor is consumed only once; no hypothetical direct shop buy.
+        if buy==1 and category=="equipment" and item.get("upgrade_sources"):
+            for upgrade in item["upgrade_sources"]:
+                source_id=upgrade["id"];source_key=("equipment",source_id)
+                if source_key not in stock:stock[source_key]=evidence.depot("equipment",source_id)
+                q=money(upgrade["cost"])
+                if q and (stock[source_key] or 0)>0:
+                    stock[source_key]-=1
+                    transaction={"source":source_id,"name":upgrade["name"],"cost":q}
+                    break
         quote,source=evidence.quote(mid,item.get("base"),vehicle=category=="vehicle")
+        if transaction:quote,source=transaction["cost"],"reference_upgrade"
         reasons=[]
-        if buy and item.get("shop") is False:reasons.append("Not a verified direct shop purchase")
+        if buy and not transaction and item.get("shop") is False:reasons.append("Not a verified direct shop purchase")
         if buy and item.get("unlock") and evidence.unlocked(mid) is not True:reasons.append("Research/unlock not verified")
-        if buy and depot is None:unknown.append(item["name"]+": depot stock unknown")
+        if buy and depot is None and not transaction:unknown.append(item["name"]+": depot stock unknown")
         if buy and quote is None:unknown.append(item["name"]+": quote unavailable")
         if buy and source!="live":estimates=True
         cost={k:v*buy for k,v in (quote or {}).items()} if buy else {}
         for k,v in cost.items():total[k]+=v
         blocked.extend(item["name"]+": "+reason for reason in reasons)
         rows.append({**item,"mounted":mounted,"included":delivered,"depot":used,"purchase":buy,"unit_quote":quote,
-                     "price_source":source,"cost":cost if not buy or quote else None,"reasons":reasons})
+                     "price_source":source,"cost":cost if not buy or quote else None,"reasons":reasons,"upgrade":transaction})
     resources=evidence.resources()
-    # Game currencies remain separate; equipCoin is not treated as experimental components.
+    # The XML upgrade transaction and the connector wallet use the same raw
+    # equipCoin currency. No conversion or interpretation as a different balance.
+    other=evidence.section("other_resources") if hasattr(evidence,"section") else None
+    component_balance=count((other or {}).get("equipCoin"))
     available={"credits":limits.get("credits"),"gold":max(0,resources["gold"]-settings["gold_buffer"]) if settings["gold_enabled"] and "gold" in resources else 0 if not settings["gold_enabled"] else None,
-               "crystal":resources.get("bonds"),"eventCoin":0,"bpcoin":0,"equipCoin":0}
+               "crystal":resources.get("bonds"),"eventCoin":0,"bpcoin":0,"equipCoin":component_balance if any(r.get("upgrade") for r in rows) else 0}
     for k,v in total.items():
         balance=available.get(k)
         if balance is None:unknown.append(k+": available balance or reserve unavailable")
