@@ -13,7 +13,7 @@ from .database import encode, decode
 MATCHMAKING={1:(1,2),2:(1,3),3:(2,4),4:(3,6),5:(4,7),6:(4,8),7:(5,9),8:(6,10),9:(7,11),10:(8,11),11:(9,11)}
 MIN_COVERAGE=75
 FORMULA_VERSION=2
-CANDIDATE_VERSION=3
+CANDIDATE_VERSION=4
 MODES=("Fully Configured","Upgraded")
 def obj(x):return x if isinstance(x,dict) else {}
 def seq(x):return x if isinstance(x,list) else []
@@ -152,6 +152,80 @@ def rank(vehicles,configs,profile):
                                 role=profile["role"],subrole=profile["name"],**potential))
     return sorted(results,key=lambda r:(-r["score"],-r["coverage"],r["id"]))
 
+def heat_rate(heat_per_round,cooling_per_second,delay,continuous_rate):
+    """Garage-average heat-limited cycle, not burst or optimal stop/start DPM.
+    Heat is measured in percent; overheat requires a double cooling interval.
+    """
+    if any(number(x) is None or x<=0 for x in (heat_per_round,cooling_per_second,continuous_rate)) or nonneg(delay) is None:return None
+    rounds=100/heat_per_round
+    return 60*rounds/(rounds*60/continuous_rate+delay+200/cooling_per_second)
+
+# Supplemental published raw inputs (not displayed result overrides). Shared
+# QMPACK 2.4.2.2 omits these descriptor values. Activate only for an exact gun
+# identity AND matching precise native baseline rate/DPM, so future balance
+# patches cannot silently inherit stale cooling parameters.
+HEAT_REFERENCE={
+    83236:{"heat_per_round":11.0,"cooling_per_second":10.0,"delay":2.0,
+           "source":"https://wikiwiki.jp/wotanks/Ares%2090"},
+    83492:{"heat_per_round":11.0,"cooling_per_second":10.9,"delay":2.0,
+           "source":"https://wikiwiki.jp/wotanks/Ares%2090%20C"},
+}
+
+def cycle_metadata(p,g,shot,turret=None,chassis=None,gun_id=None):
+    clip=seq(g.get("clip"));burst=seq(g.get("burst"))
+    mag=seq(p.get("clipFireRate"));auto=seq(p.get("autoReloadTime"))
+    reloads=seq(p.get("reloadTimeSecs"));continuous=one(p.get("continuousShotsPerMinute"))
+    mode="unknown";reload=None
+    if p.get("temperatureAvgDamagePerMinute"):
+        mode="heat"
+        # Belt loading is not the heat-limited sustained firing cycle.
+        raw=number(g.get("reloadTime"))
+        if raw and len(seq(p.get("aimingTime"))) and number(g.get("aimingTime")):
+            reload=raw*one(p["aimingTime"])/g["aimingTime"]
+    elif auto and all(nonneg(x) and x>0 for x in auto):
+        mode="autoreload";reload=min(auto)
+    elif p.get("chargeTime") and len(reloads)==2 and len(mag)==3:
+        mode="double";reload=one(reloads)
+    elif p.get("twinGunSwitchFireModeTime") and len(reloads)==2:
+        mode="twin";reload=one(reloads)
+    elif len(seq(p.get("autoShootClipFireRate")))==2 and continuous:
+        mode="continuous";reload=one(p["autoShootClipFireRate"])
+    elif g.get("autoReload") or any(p.get(k) for k in ("chargeTime","twinGunSwitchFireModeTime","autoShootClipFireRate")) or (len(burst)>=2 and burst[0]!=1):pass
+    elif len(mag)==3 and len(clip)==2 and clip[0]>1:
+        mode="magazine";reload=one(mag)
+    elif len(clip)==2 and clip[0]==1 and reloads:
+        mode="single";reload=one(reloads)
+    heat=None
+    if mode=="heat" and gun_id in HEAT_REFERENCE:
+        h=HEAT_REFERENCE[gun_id]
+        r=heat_rate(h["heat_per_round"],h["cooling_per_second"],h["delay"],continuous)
+        native_rate=one(p.get("temperatureReloadTime"));native_dpm=one(p.get("temperatureAvgDamagePerMinute"));alpha=one(p.get("avgDamage"))
+        if r is not None and native_rate is not None and alpha is not None and math.isclose(r,native_rate,rel_tol=0,abs_tol=1e-8) and round(r*alpha)==native_dpm:heat=dict(h)
+    details={}
+    for name,key in (("aim_modes","aimingTime"),("dispersion_modes","shotDispersionAngle"),
+                     ("guntraverse_modes","turretRotationSpeed"),("switch_times","switchTime"),
+                     ("salvo_preparation","chargeTime"),("fire_mode_switch","twinGunSwitchFireModeTime"),
+                     ("salvo_speeds","twinGunTopSpeed"),("turbo_speeds","turboshaftSpeedModeSpeed"),
+                     ("turbo_switch","turboshaftSwitchTime"),("cooling","dualAccuracyCoolingDelay"),
+                     ("turbo_engine_power","turboshaftEnginePower"),("continuous_rate","continuousShotsPerMinute"),
+                     ("damage_per_second","avgDamagePerSecond"),("rate","temperatureReloadTime" if mode=="heat" else "reloadTime")):
+        if p.get(key) is not None:details[name]=p[key]
+    if p.get("turboshaftEnginePower"):
+        details["turbo_power"]=at(p.get("enginePowerPerTon"),1)
+        details["turbo_camo_still"]=p.get("turboshaftInvisibilityStillFactor")
+        details["turbo_camo_moving"]=p.get("turboshaftInvisibilityMovingFactor")
+    raw_scales={}
+    for name,param,raw in (
+        ("vehicleGunAimSpeed","aimingTime",number(g.get("aimingTime"))),
+        ("vehicleGunShotFullDispersion","shotDispersionAngle",math.tan(g["shotDispersionAngle"])*100 if number(g.get("shotDispersionAngle")) else None),
+        ("vehicleTurretOrCuttingRotationSpeed","turretRotationSpeed",math.degrees(turret["rotationSpeed"]) if turret and number(turret.get("rotationSpeed")) else None),
+        ("vehicleAllGroundRotationSpeed","chassisRotationSpeed",math.degrees(chassis["rotationSpeed"]) if chassis and number(chassis.get("rotationSpeed")) else None)):
+        if raw and one(p.get(param)) is not None:raw_scales[name]=one(p[param])/raw
+    return dict(heat=heat,raw_scales=raw_scales,clip=clip,special=mode not in ("single","magazine"),mode=mode,reload=reload,
+        reloads=reloads,auto_reload=auto,magazine=mag,details=details,
+        weight=one(p.get("vehicleWeight")),engine_power=one(p.get("enginePower")),
+        radio=one(p.get("radioDistance")),gravity=shot.get("gravity"),elevation=at(p.get("pitchLimits"),1))
+
 def load_candidates(pack,vehicles):
     """Full's bulk adapter, with QMPACK nested value integrity and load status.
     Only recorded single-turret module previews; no manufactured combinations.
@@ -166,7 +240,7 @@ def load_candidates(pack,vehicles):
         h=headers.get(r["row_id"])
         if h is None:continue
         k=json.loads(r["key_json"])
-        if (h["category"]=="ammunition" and k=="descriptor") or (h["category"]=="configurations" and k in ("modules","parameters","gun","chassis","shots","crew_bonuses","status","legality")):
+        if (h["category"]=="ammunition" and k=="descriptor") or (h["category"]=="configurations" and k in ("modules","parameters","gun","turret","chassis","shots","crew_bonuses","status","legality")):
             parts[r["row_id"]][k]=r["value_id"];needed.add(r["value_id"])
     for r in records(pack,"native_document_fallback"):
         if r["row_id"] in headers and r["row_id"] not in parts:
@@ -195,15 +269,9 @@ def load_candidates(pack,vehicles):
         a,case=attributes(d,stuns)
         p=obj(d.get("parameters"));g=obj(obj(d.get("gun")).get("values"));clip=seq(g.get("clip"));burst=seq(g.get("burst"))
         shots=seq(d.get("shots"));sh=obj(shots[0]) if shots else {}
-        # Keep actual captured cycle and mass to convert absolute field bonuses.
-        # Special gun mechanisms are not ordinary reload cycles.
-        special=bool(g.get("autoReload") or any(p.get(k) for k in ("temperatureAvgDamagePerMinute","autoShootClipFireRate","chargeTime","twinGunSwitchFireModeTime")) or (len(burst)>=2 and burst[0]!=1))
-        reload=one(p.get("reloadTimeSecs")) if clip==[1,0.0] or (len(clip)==2 and clip[0]==1) else None
-        if len(clip)==2 and type(clip[0]) is int and clip[0]>1 and not special and a["dpm"] and a["alpha"]:
-            reload=a["alpha"]*clip[0]*60/a["dpm"]-(clip[0]-1)*clip[1]
-        mechanics={"clip":clip,"special":special,"reload":reload,"weight":one(p.get("vehicleWeight")),
-                   "engine_power":one(p.get("enginePower")), "radio":one(p.get("radioDistance")),
-                   "gravity":sh.get("gravity"),"elevation":at(p.get("pitchLimits"),1)}
+        # Calculated parameter shapes, not the raw gun's nominal clip, determine
+        # the actual firing mechanism. Some special guns expose a dummy clip.
+        mechanics=cycle_metadata(p,g,sh,obj(obj(d.get("turret")).get("values")),obj(obj(d.get("chassis")).get("values")),sig[-1])
         configs[i].append(dict(modules=m,attrs=a,casemate=case,stock=signature(vals.get(defaults.get(i)))==sig,
                                provisional=True,
                                quality=r["legality"],native_row=r["native_row"],mechanics=mechanics))

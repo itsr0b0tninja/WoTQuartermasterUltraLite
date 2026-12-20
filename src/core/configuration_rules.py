@@ -145,12 +145,14 @@ def configured_projection(attrs,items,mechanics,layout):
     """Reference-only combined projection. Absolute native terms are applied
     using the observed mass/cycle; an ordinary crew-efficiency coefficient
     is calibrated against raw vs calculated game parameters. Never claim
-    server-exact stacking or apply ordinary reload modifiers to special guns.
+    server-exact stacking; special mechanisms use separate observed cycles.
     """
-    from .suitability import ballistic
+    from .suitability import ballistic,heat_rate
     crew_bonus=0.;reload_factor=1.;reload_add=0.;clip_add=0.;power_add=0.;mass_add=0.;camo_perk=0.;ordinary=[];unknown=set()
     clip=mechanics.get('clip') or [];magazine=len(clip)==2 and type(clip[0]) is int and clip[0]>1
-    cycle_valid=not mechanics.get('special') and len(clip)==2 and numeric(mechanics.get('reload')) is not None and mechanics['reload']>0
+    mode=mechanics.get('mode','unknown' if mechanics.get('special') else 'magazine' if magazine else 'single')
+    heat_changed=False;heat_cool=1.;heat_delay=0.;heat_unknown=False
+    cycle_valid=mode!='unknown' and len(clip)==2 and numeric(mechanics.get('reload')) is not None and mechanics['reload']>0
     for item in items:
         es=[]
         if item.get('category')=='equipment':
@@ -167,8 +169,8 @@ def configured_projection(attrs,items,mechanics,layout):
                 camo_perk+=v-1
             elif name in ('vehicleGunReloadTime','magazineGunReloadSpeed','reloadTimeInClip') and v is not None:
                 if not cycle_valid:unknown.add(name+' (special/unknown cycle)');continue
-                if name=='magazineGunReloadSpeed' and not magazine:continue
-                if name=='reloadTimeInClip' and magazine and typ=='add':clip_add+=v
+                if name=='magazineGunReloadSpeed' and mode not in ('magazine','continuous'):continue
+                if name=='reloadTimeInClip' and mode in ('magazine','continuous') and typ=='add':clip_add+=v
                 elif name!='reloadTimeInClip' and typ=='mul' and v>0:reload_factor*=v
                 elif name!='reloadTimeInClip' and typ=='add':reload_add+=v
                 else:unknown.add(name)
@@ -177,6 +179,17 @@ def configured_projection(attrs,items,mechanics,layout):
                 # Native signs and shell-specific modes must be reconciled before
                 # mapping to the generic scored primary-shell and arc attributes.
                 unknown.add(name)
+            elif mode=='heat' and name in ('temperatureGunCoolingDelay','temperatureGunCoolingPerSec','coolingPerSec') and v is not None:
+                heat_changed=True
+                if name=='temperatureGunCoolingDelay' and typ=='add':heat_delay+=v
+                elif name in ('temperatureGunCoolingPerSec','coolingPerSec') and typ=='mul' and v>0:heat_cool*=v
+                else:heat_unknown=True;unknown.add(name+' (unsupported heat modification)')
+            elif item.get('source')=='field' and item.get('tier11') and typ=='add' and name in ('vehicleGunAimSpeed','vehicleGunShotFullDispersion','vehicleTurretOrCuttingRotationSpeed','vehicleAllGroundRotationSpeed') and v is not None:
+                # Tier XI definitions modify raw descriptor units; transform
+                # those additions to the captured baseline parameter units.
+                scale=(mechanics.get('raw_scales') or {}).get(name)
+                if scale is None:unknown.add(name+' (raw scale unavailable)')
+                else:es.append({**e,'value':v*scale})
             else:es.append(e)
         ordinary.append({**item,'effects':es,'slot_categories':[]})
     # Manticore calibration: the native .008 per perk level contributes
@@ -188,7 +201,8 @@ def configured_projection(attrs,items,mechanics,layout):
     out,missing=project(attrs,ordinary);unknown.update(missing)
     # Baseline already contains commander contribution for non-commander
     # seats. Incremental coefficients calibrated to the supplied Manticore
-    # BIA (+5) and food (+10) observations; other vehicles remain provisional.
+    # BIA (+5) and food (+10) observations and later special-mechanic samples;
+    # coefficients remain provisional to the last display digit.
     def factor(role):
         seats=[x for x in layout if role in [x['role']]+x.get('secondary',[])]
         if not seats:return 1.
@@ -221,18 +235,71 @@ def configured_projection(attrs,items,mechanics,layout):
         out['radio']=radio*factor('radioman') if layout else radio
     if cycle_valid and numeric(out.get('alpha')) is not None and numeric(attrs.get('dpm')) is not None:
         n=clip[0];interval=numeric(clip[1]) or 0
-        duration=mechanics['reload']*reload_factor+reload_add+(n-1)*(interval+clip_add)
-        if n>0 and duration>0 and interval+clip_add>=0:
+        reload=mechanics['reload']*reload_factor+reload_add
+        details=dict(mechanics.get('details') or {})
+        if mode in ('single','magazine','continuous'):
+            duration=reload+(n-1)*(interval+clip_add)
             old=mechanics['reload']+(n-1)*interval
-            # Unchanged builds retain captured DPM. For modified ordinary
-            # cycles use exact damage and duration, not rounded baseline DPM.
-            if duration!=old or out['alpha']!=attrs.get('alpha'):
+        elif mode in ('autoreload','double','twin','heat'):
+            n=1;duration=reload;old=mechanics['reload']
+        else:duration=old=0
+        if mode=='autoreload':
+            times=[t*reload_factor+reload_add for t in mechanics['auto_reload']]
+            details['auto_reload']=times
+            mag=mechanics['magazine']
+            details['magazine']=[sum(times),*mag[1:]]
+        elif mode=='double':
+            times=[t*reload_factor+reload_add for t in mechanics['reloads']]
+            details['reload_modes']=times
+            details['magazine']=[sum(times),*mechanics['magazine'][1:]]
+        elif mode=='twin':
+            details['reload_modes']=[t*reload_factor+reload_add for t in mechanics['reloads']]
+        elif mode=='magazine':
+            details['magazine']=[reload,interval+clip_add,n]
+        if n>0 and duration>0 and interval+clip_add>=0:
+            if mode=='heat':
+                # Heat-controlled rate is independent of belt loading; only
+                # damage changes can be applied without cooling-cycle evidence.
+                if heat_changed:
+                    h=mechanics.get('heat') or {}
+                    rate=heat_rate(h['heat_per_round'],h['cooling_per_second']*heat_cool,
+                                   h['delay']+heat_delay,details.get('continuous_rate')) if h and not heat_unknown else None
+                    if rate is None:
+                        out['dpm']=None;details.pop('rate',None)
+                        unknown.add('heat cycle parameters unavailable')
+                    else:out['dpm']=out['alpha']*rate;details['rate']=rate
+                elif attrs.get('alpha'):out['dpm']=attrs['dpm']*out['alpha']/attrs['alpha']
+            elif duration!=old or out['alpha']!=attrs.get('alpha'):
                 out['dpm']=out['alpha']*n*60/duration
-            out['reload']=mechanics['reload']*reload_factor+reload_add
-            if n>1 and clip_add and interval+clip_add>0 and numeric(out.get('burst')) is not None:
+            out['reload']=reload
+            if mode!='heat' and out['alpha'] and (duration!=old or out['alpha']!=attrs.get('alpha')):details['rate']=n*60/duration
+            if mode in ('magazine','continuous') and clip_add and interval+clip_add>0 and numeric(out.get('burst')) is not None:
                 out['burst']=out['alpha']*min(n,1+int(5/(interval+clip_add)))
             elif numeric(out.get('burst')) is not None and attrs.get('alpha'):out['burst']*=out['alpha']/attrs['alpha']
         else:unknown.add('reload cycle invalid')
+        # Alternate parameter series share the same equipment and crew rules.
+        for key,attr,sign in (('aim_modes','aim',-1),('dispersion_modes','accuracy',-1),('guntraverse_modes','guntraverse',1)):
+            if details.get(key) and attrs.get(attr):
+                ratio=out[attr]/attrs[attr]
+                details[key]=[v*ratio for v in details[key]]
+        if numeric(details.get('cooling')) is not None:details['cooling']/=factor('gunner')
+        if numeric(details.get('turbo_engine_power')) is not None and engine:
+            # Same engine modifiers are applied to both engines; absolute adds
+            # are not inferred as a relative multiplier.
+            ratio=project(attrs,ordinary)[0]['power']/attrs['power']
+            details['turbo_engine_power']=round(details['turbo_engine_power']*ratio+power_add)
+            if weight and (mass_add or power_add or ratio!=1):details['turbo_power']=details['turbo_engine_power']/out['weight']
+        for key in ('turbo_speeds','salvo_speeds'):
+            if key in details:details[key]=[v+out[f]-attrs[f] for v,f in zip(details[key],('speed','reverse'))]
+        # Do not insert nested structures into scored numeric attributes.
+        for key,value in details.items():
+            if numeric(value) is not None:out[key]=value
+            elif isinstance(value,list):
+                for i,v in enumerate(value):
+                    if numeric(v) is not None:out[f'{key}_{i}']=v
+            elif isinstance(value,dict):
+                for k,v in value.items():
+                    if numeric(v) is not None:out[f'{key}_{k}']=v
     if numeric(out.get('velocity')) is not None and out.get('velocity')!=attrs.get('velocity'):
         r,t=ballistic(out['velocity'],mechanics.get('gravity'),mechanics.get('elevation'))
         if r is not None:out['range']=r;out['travel']=-t if t is not None else None
@@ -305,7 +372,19 @@ class FieldTrees:
             if typ=="modification":
                 mod=self.find(name,"modifications.xml",specific)
                 if mod is None:unknown.append(name+" definition")
-                else:row["effects"]=kpis(mod);row["label"]=mod.get("locName") if isinstance(mod.get("locName"),str) else name
+                else:
+                    row["effects"]=kpis(mod)
+                    # Tier XI mechanics sometimes label the KPI simply 'value'.
+                    # Recover the exact modifier path instead of dropping it.
+                    if tier==11:
+                        for e in row["effects"]:
+                            if e.get("name")!="value":continue
+                            modifiers=nodes(mod.get("modifiers"),e["type"])
+                            paths=[children(q).get("name") for q in modifiers]
+                            mapping={"miscAttrs/temperatureGun/coolingDelay":"temperatureGunCoolingDelay",
+                                     "miscAttrs/temperatureGun/coolingPerSec":"temperatureGunCoolingPerSec"}
+                            if len(paths)==1 and paths[0] in mapping:e["name"]=mapping[paths[0]]
+                    row["label"]=mod.get("locName") if isinstance(mod.get("locName"),str) else name
             elif typ=="pair_modification":
                 pair=self.find(name,"/pairs.xml");choices=[]
                 if pair:
@@ -320,7 +399,7 @@ class FieldTrees:
                     for k,v in row["choice"]["cost"].items():totals[k]+=v
             elif typ=="feature" and name=="roleSlot":slot={"step":s["id"],"level":s.get("level"),"cost":price}
             elif typ!="feature":unknown.append(str(typ))
-            if row["effects"]:effects.append({"effects":row["effects"],"source":"field","vehicle_class":vehicle.get("class")})
+            if row["effects"]:effects.append({"effects":row["effects"],"source":"field","vehicle_class":vehicle.get("class"),**({"tier11":True} if tier==11 else {})})
             steps.append(row)
         return {"status":"reference_plan" if not unknown else "partial","steps":steps,"effects":effects,
                 "vehicle_class":vehicle.get("class"),"tree":tree["name"],"root":d.get("rootStep"),"source":member,"xp":totals["xp"] if not unknown else None,"credits":totals["credits"] if not unknown else None,
@@ -344,12 +423,13 @@ def active_field_effects(plan,state):
     if seen is not None and (state.get('field_modification_status') or {}).get('active') is not True:return [],['field modifications not confirmed active']
     if seen is None:return [],['actual field unlock/choice state unavailable'] if plan.get('status')!='not_applicable' else []
     unlocked,choices=seen;effects=[]
+    tier11={'tier11':True} if '/veh_skill_configs/' in plan.get('source','') else {}
     for row in plan['steps']:
         if row['id'] not in unlocked:continue
         if row.get('type')=='pair_modification':
             selected=next((c for c in row.get('choices',[]) if c['name']==choices.get(str(row['id']))),None)
-            if selected and selected['effects']:effects.append({'effects':selected['effects'],'source':'field','vehicle_class':plan.get('vehicle_class')})
-        elif row.get('effects'):effects.append({'effects':row['effects'],'source':'field','vehicle_class':plan.get('vehicle_class')})
+            if selected and selected['effects']:effects.append({'effects':selected['effects'],'source':'field','vehicle_class':plan.get('vehicle_class'),**tier11})
+        elif row.get('effects'):effects.append({'effects':row['effects'],'source':'field','vehicle_class':plan.get('vehicle_class'),**tier11})
     return effects,[]
 
 

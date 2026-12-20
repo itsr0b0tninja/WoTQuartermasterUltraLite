@@ -30,6 +30,18 @@ class CombinedTests(unittest.TestCase):
         # reduces the 22-second full reload, not the entire cycle.
         a,_=configured_projection(attrs,[{"effects":[{"type":"mul","name":"magazineGunReloadSpeed","value":.975}]}],{"clip":[3,4],"reload":22,"special":False},[])
         self.assertAlmostEqual(a["dpm"],2400*30/(22*.975+8))
+    def test_heat_descriptor_consistency_gate(self):
+        from src.core.suitability import cycle_metadata,heat_rate
+        for gun,cooling in ((83492,10.9),(83236,10.0)):
+            rate=heat_rate(11,cooling,2,200)
+            p=dict(temperatureAvgDamagePerMinute=round(rate*105),temperatureReloadTime=rate,
+                   avgDamage=105,continuousShotsPerMinute=200,aimingTime=[1.82])
+            g=dict(clip=[250,.3],reloadTime=7,aimingTime=1.9)
+            self.assertIsNotNone(cycle_metadata(p,g,{},gun_id=gun)['heat'])
+            self.assertIsNone(cycle_metadata({**p,'temperatureReloadTime':rate+.001},g,{},gun_id=gun)['heat'])
+            self.assertIsNone(cycle_metadata(p,g,{},gun_id=999)['heat'])
+        self.assertIsNone(heat_rate(11,0,2,200))
+
     def test_field_unlock_only_observed_choice(self):
         eff={"type":"mul","name":"vehicleStrength","value":1.1}
         plan={"status":"reference_plan","steps":[{"id":1,"type":"modification","effects":[eff]},{"id":2,"type":"pair_modification","effects":[eff],"choices":[{"name":"left","effects":[eff]},{"name":"right","effects":[]}]}]}
@@ -196,6 +208,59 @@ class ConfiguredActualTests(unittest.TestCase):
             self.assertEqual(unknown,[])
             check(items+fields,dict(view=465,dpm=2009,reload=11.65,still=47.21,firecamo=8.71,
                   engine_power=engine,power=power,speed=speed,reverse=28,traverse=51.13))
+
+    def test_special_mechanics_game_acceptance(self):
+        """Game configurations 14–22: actual QMPACK, real BIA/food/equipment.
+        Whole-number DPM must match; other displayed decimals have one-last-
+        digit tolerance for native precision and provisional crew coefficients.
+        """
+        vehicles,configs=self.scorer.model();cat=self.provider.prepare()['items']
+        bia={'effects':perk_effects(self.provider.crew.catalogue()['perks']['brotherhood'],100)[0]}
+        cases=[
+          ('AMX 13 105','Strong Coffee',None,dict(dpm=2240,reload=25.89,magazine_1=2.73,magazine_2=3,rate=5.74,aim=-2.21,accuracy=-.38,guntraverse=43.81),dict(dpm=2364,reload=24.24,magazine_1=2.73,rate=6.06,aim=-2.06,accuracy=-.36,guntraverse=46.79)),
+          ('Progetto M40 mod. 65','Spaghetti with Meat Sauce',None,dict(dpm=2253,auto_reload_0=15.3,auto_reload_1=13.4,auto_reload_2=11.5,auto_reload_3=9.6,magazine_0=49.86,magazine_1=2.5,magazine_2=4,aim=-2.11,accuracy=-.34,guntraverse=35.46),dict(dpm=2406,auto_reload_0=14.4,auto_reload_1=12.6,auto_reload_2=10.8,auto_reload_3=9,magazine_0=46.68,magazine_1=2.5,aim=-1.97,accuracy=-.31,guntraverse=37.87)),
+          ('IS-3-II','Extra Combat Rations',None,dict(dpm=2567,reload_modes_0=7.48,reload_modes_1=7.48,magazine_0=14.96,magazine_1=3,magazine_2=2,salvo_preparation_0=2.5,salvo_preparation_1=4,alpha=320,pen=232,weight=48.77,aim=-2.21,accuracy=-.36,guntraverse=25.03),dict(dpm=2742,reload_modes_0=7,reload_modes_1=7,magazine_0=14,magazine_1=3,salvo_preparation_0=2.5,salvo_preparation_1=4,aim=-2.06,accuracy=-.34,guntraverse=26.73)),
+          ('Strv 103B','Coffee with Cinnamon Buns','Gun Rammer',dict(dpm=3487,reload=6.71,rate=8.94,aim=-2.88,accuracy=-.29,guntraverse=16.69,weight=40.3,power=22.33,speed=50,reverse=45,traverse=36.5,switch_times_0=2,switch_times_1=1.3),dict(dpm=4138,reload=5.66,rate=10.61,aim=-2.69,accuracy=-.27,guntraverse=17.82,weight=40.5,power=22.22,traverse=38.99,switch_times_0=2,switch_times_1=1.3)),
+          ('CS-63','Bread with Smalec','Turbocharger',dict(engine_power=740,turbo_engine_power=1150,power=18.12,turbo_power=28.15,weight=40.85,speed=55,reverse=15,turbo_speeds_0=70,turbo_speeds_1=20,traverse=50.06,turbo_switch_0=2,turbo_switch_1=2,still=15.96,moving=11.97,firecamo=3.34,turbo_camo_still_current=11.8,turbo_camo_still_atShot=2.47,turbo_camo_moving_current=8.83,turbo_camo_moving_atShot=1.85,view=400,radio=730),dict(engine_power=796,turbo_engine_power=1236,power=19.44,turbo_power=30.18,weight=40.95,speed=59,reverse=17,turbo_speeds_0=74,turbo_speeds_1=22,traverse=53.47,view=426,radio=777,turbo_switch_0=2,turbo_switch_1=2)),
+          ('FV230 Canopener','Pudding and Tea',None,dict(dpm=2628,reload_modes_0=9.59,reload_modes_1=19.18,fire_mode_switch=2,guntraverse_modes_0=31.29,guntraverse_modes_1=20.86,aim_modes_0=1.92,aim_modes_1=3.36,dispersion_modes_0=.32,dispersion_modes_1=1.15,salvo_speeds_0=20,salvo_speeds_1=12,traverse=22.95),dict(dpm=2807,reload_modes_0=8.98,reload_modes_1=17.95,fire_mode_switch=2,guntraverse_modes_0=33.42,guntraverse_modes_1=22.28,aim_modes_0=1.8,aim_modes_1=3.14,dispersion_modes_0=.3,dispersion_modes_1=1.08,traverse=24.51)),
+          ('Type 71','Onigiri','Gun Rammer',dict(dpm=2804,reload=9.2,rate=6.52,dispersion_modes_0=.36,dispersion_modes_1=.21,cooling=11.63,aim=-1.92,guntraverse=36.5,weight=60),dict(dpm=3317,reload=7.78,rate=7.71,dispersion_modes_0=.34,dispersion_modes_1=.2,cooling=10.89,aim=-1.8,guntraverse=38.99,weight=60.4)),
+          ('Vz. 71 Tesák','Buchty',None,dict(dpm=3159,reload=16.3,rate=197.44,continuous_rate=1200,damage_per_second=320,alpha=16,pen=192,aim=-1.92,accuracy=-.38,guntraverse=62.58),dict(dpm=3337,reload=15.26,rate=208.57,continuous_rate=1200,damage_per_second=320,aim=-1.8,accuracy=-.36,guntraverse=66.84)),
+          ('Ares 90 C','Case of Cola',None,dict(dpm=2482,reload=6.71,rate=23.64,continuous_rate=200,damage_per_second=350,pen=235,alpha=105,aim_modes_0=1.82,aim_modes_1=1.82,dispersion_modes_0=.52,dispersion_modes_1=.35,guntraverse=50.06),dict(dpm=2482,reload=6.28,rate=23.64,continuous_rate=200,damage_per_second=350,pen=235,aim_modes_0=1.71,aim_modes_1=1.71,dispersion_modes_0=.48,dispersion_modes_1=.32,guntraverse=53.47)),
+        ]
+        def check(out,expected):
+            for k,value in expected.items():
+                whole=k in ('dpm','engine_power','turbo_engine_power','view','radio','hp','pen','alpha','continuous_rate','damage_per_second')
+                places=0 if whole else 1 if k.startswith('auto_reload_') else 2
+                rounded=round(out[k],places)
+                with self.subTest(stat=k):
+                    self.assertLessEqual(abs(rounded-value),0 if whole else .0100001,(k,out[k],value))
+        for name,foodname,eqname,baseline,modified in cases:
+            tank=next(i for i,v in vehicles.items() if v['userName']==name)
+            vehicle,compat,_,entries,_,layout,_=self.provider.context(tank)
+            base=next(c for c in configs[tank] if c['stock'])
+            food=next(x for x in cat['consumables'] if x['name']==foodname)
+            items=[bia,food]
+            if eqname:
+                matches=[x for x in cat['equipment'] if x['name'].startswith(eqname) and any(e['item_id']==x['id'] and e['category']=='equipment' and e['slot']==1 and e['allowed'] for e in entries)]
+                self.assertEqual(len(matches),1,(name,matches))
+                items.append(matches[0])
+            with self.subTest(vehicle=name):
+                for fitted,expected in (([],baseline),(items,modified)):
+                    out,unknown=configured_projection(base['attrs'],fitted,base['mechanics'],layout)
+                    self.assertFalse(any('cycle' in x for x in unknown),unknown)
+                    check(out,expected)
+                if name=='Ares 90 C':
+                    plan=self.provider.ref.field_plan(vehicle,compat,{},base['attrs'])
+                    self.assertEqual(plan['status'],'reference_plan')
+                    # Published descriptor values must match the native exact
+                    # baseline rate, then native tree effects predict full research.
+                    for fit,expected in (([],dict(dpm=2739,rate=26.09,pen=240,guntraverse=52.15,aim_modes_0=1.73,dispersion_modes_0=.50,dispersion_modes_1=.34,hp=2100,depression=10,reload=6.71)),(items,dict(dpm=2739,rate=26.09,pen=240,guntraverse=55.7,aim_modes_0=1.62,dispersion_modes_0=.47,dispersion_modes_1=.31,hp=2100,depression=10,reload=6.28))):
+                        out,unknown=configured_projection(base['attrs'],fit+plan['effects'],base['mechanics'],layout)
+                        check(out,expected)
+                        self.assertNotIn('heat cycle parameters unavailable',unknown)
+                        missing,reason=configured_projection(base['attrs'],fit+plan['effects'],{**base['mechanics'],'heat':None},layout)
+                        self.assertIsNone(missing['dpm'])
+                        self.assertIn('heat cycle parameters unavailable',reason)
 
     def test_all_ten_configuration_profiles_and_cache(self):
         v,cs=self.scorer.model();cat={i["id"]:i for i in self.provider.prepare()["items"]["equipment"]}
