@@ -1,5 +1,5 @@
 WoTQuartermasterUltraLite — DEVELOPMENT CHECKPOINT
-2026-12-20 | Target: one complete v1.0.0 | Sections 01–08A source integrated; 08 route core tested; completion work open
+2026-12-20 | Target: one complete v1.0.0 | Sections 01–08 source integrated; awaiting Section 09 authorisation
 Authoritative specification:
 https://docs.google.com/document/d/13YTRweRlebJRRYJIUTucewc9Hlsq16B38qapY0ZvISI/edit
 Section 01 source: b32c6e5c6f1264aa20c3a4f461c83ee77508739c
@@ -11,6 +11,7 @@ Section 06 source: 6dcfaa0e5b90035112cb6d1dda9e6b6df5b469f5
 Section 06B correction source: 4af237eef0d9843fa0698810bc1b783805463745
 Section 07 source: ed5936a13c3970c50e6c53fa7ff4d02cd618961e
 Section 08A source: d63dcbc03c74848fc34ee3d33f1ef2caf2aba83d
+Section 08B source: 81de5ec883ee2a2968948ff352861fe82e8719ee
 
 COMPLETED
 01: Python/PySide6 five-tab emerald/dark-grey shell, Progress default, settings,
@@ -118,7 +119,22 @@ observations/preferences, account/target/prior-route fence, saved route and
 remaining totals, current and next objectives, exact priority watch IDs.
 416 direct native paths and 13 SPG conditional lobby-turret paths from 11 roots.
 Conditional steps require actual confirmation, no invented standalone XP.
-No changes to Full/Lite/shared DB; no packages or public releases.
+08B: Implemented I–V forced Minimal and VI–XI role-improving Optimal/Full
+module research/purchase forecasts (bounded search), no redundant unlock-only
+purchases, future equipment forecasts and recalculation upon acquisition.
+Native read-only blueprint fragment creation cost/XP alternatives: exact
+cumulative fragment costs validated; target only, only needed when available
+XP is insufficient. Native per-slot demount/kit or fee quotes, actual account
+ownership, shared kit accounting, depot/fee/target-only upgrade permissions;
+separate demount, transfer and mount advice. Named target-oriented crew seats,
+VI+ mapping and joint training budget; verify unknown actual state, recalculate
+future crew at acquisition. Final target best-feasible setup with known actual
+resources and wallet buffer; retained legal equipment and partial ammo, ordered
+TXT checklist for remaining upgrades/supplies/equipment/crew/field choices.
+Account/target fence and connector priority watches for live route refresh.
+Verified native Tier I zero consumable slots and documented zero-credit shells
+are distinct from missing data. No changes to Full/Lite/shared DB; no packages
+or public releases.
 
 REAL PACKAGE VERIFIED
 WoTQuartermasterDB-2.4.2.2-r1.qmpack (27,095,040 bytes)
@@ -135,6 +151,14 @@ Development: python -m src.main --reference-package PATH --reference-manifest PA
 Normal startup: python -m src.main (install requirements.txt).
 
 TESTS
+PASS: 08B official-package regression 74/74 before final zero-cost/slot and
+      validation refinements; final suite 69 pass / 7 fixture skips (76 collected);
+      final focused official fixture 8/8, including 429 topology, all eleven
+      Tier I buffers and Cruiser Mk II zero-credit shell, Optimal/Full/Minimal,
+      target-only blueprint and demount kit accounting, low-credit Manticore
+      completion/checklist. Simulated native quote APIs, invalid-quote rejection,
+      stale-account UI route fencing and TXT export. Compileall and connector
+      Python2 grammar check passed. Live game and Windows not tested.
 PASS: 08A existing full regression against official fixture: 63/63; final
       source suite without fixture: 63 pass / 7 skipped (70 collected);
       final focused tests with official fixture: 5/5, including 429/429 route
@@ -189,39 +213,34 @@ KNOWN / DEFERRED
 - All 429 eligible F2P crew layouts and 330 field tree mappings now
   resolved and tested; actual current live crew slot/readback acceptance pending. Stock fit + explicit native upgraded filter is advisory
   evidence, not live upgraded proof. Reference costs are not live quotes.
-- 08A implements ordered route, current objective reserve and connector watches.
-  Remaining 08B: full Optimal/Full intermediate module research and fitting
-  (including future acquisition recomputation and target-bound crew transfer),
-  verified target-only blueprint creation quote, actual demount kit/fee handling,
-  actual target best-feasible completion when funds cannot cover full mandatory
-  basket, crew assignment/retraining budget and completion/checklist priority
-  acceptance. Verify all 13 SPG conditional unlocks, live quote readback and
-  current/target transitions. No claim that 08 or full application is complete.
+- 08B source implemented; outstanding acceptance: live blueprint/demount quotes,
+  13 conditional SPG unlocks, owned/target progression transitions, and actual
+  crew/field/fit readback. Future setup and crew costs are contingent forecasts,
+  not a guaranteed complete price; recalculate with actual resources and seats.
+  Role-improving Optimal/Full share bounded coherent search, not a globally
+  proven optimum. Section 11 integration/acceptance must address these limits.
 - Remaining 06B/07 integration/acceptance: complete crew and crew-food effects,
   exact crew-level/food conversion, group concealment/qualification and complete
   configured-score composition remain unverified; direct ordinary crew effects
   now modeled where observed. Active-objective spending reserve (08), actual connector field unlock/paid
-  choice/slot readback, non-free demount fee/kit applicability, actual
+  choice/slot readback, live non-free demount fee/kit verification, actual
   combined-stat stacking incl. special mechanics, live upgraded fit and
   Windows performance (11). Best/Available search is bounded, not proven global
   optimum; unknown effects visibly excluded. Ammo replacement and candidate
   ranking are heuristic policies, not proven battle optimum. Available retains
-  occupied non-free-removable equipment, and field budget without live unlock
+  occupied equipment without verified affordable removal, and field budget without live unlock
   evidence is a conditional forecast only. Fully Configured remains disabled
   until the complete integrated model is verified. No release until resolved.
 - Section 10 download/update/connector installation; Section 12 Windows build.
   No packages in source. Publish only on separate explicit approval.
 
-NEXT — SECTION 08B (continuation of authorised Section 08; coherent checkpoint)
-1. Complete the remaining 08 policies listed above. Trace exact native/live
-   blueprint fragment creation, crew retraining, demount and field transactions;
-   do not assume unavailable data or modify shared projects without permission.
-2. Test Optimal/Full and Minimal across I–XI, each account transition,
-   sufficient/insufficient XP and credits, existing discounts and target-only
-   precious resource use. Test target completion with low funds and crew,
-   persistence/checklist and actual UI route refresh; keep Fully Configured
-   disabled until complete verified combined modeling.
-3. Section 09 only after remaining Section 08 implementation is integrated
-   and explicitly authorised. 09 dynamic advice; 10 update systems; 11 shared
-   integration/acceptance corrections; 12 Windows build and release approval.
+NEXT — SECTION 09 (requires explicit authorisation)
+1. Implement Progress tab dynamic recommendations: current/target tank, active
+   objective and progress, next two objectives, Changes Needing Attention.
+2. Integrate route and connector events (new gun/tank, equipment/ammo/crew/perk
+   and resources) with account fences, deduplication, safe advice and priority
+   watches; test refresh, stale state, target completion and official fixture.
+3. Section 10 update systems; 11 integration/acceptance corrections (including
+   complete configured-score modeling and live verification); 12 Windows build
+   and release approval. Do not modify Full/Lite/shared DB without permission.
 Final Windows EXE/connector via GitHub Actions after source integration.
