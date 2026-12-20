@@ -195,13 +195,13 @@ class ProgressionService:
             vehicles=self.cache.vehicles();compat={v['id']:self.cache.get('compatibility',v['id']) or {} for v in vehicles if v['researchable']}
             self.graph=ResearchGraph(vehicles,compat);self.identity=g;self.roles={};self.role_token=None
         return self.graph
-    def optimal(self,tank):
+    def optimal(self,tank,mode="Upgraded"):
         # Calculate every profile once per generation/weights, not once per tank.
-        token=(self.identity,tuple(digest(self.scorer.profiles.get(k)) for k in DEFAULT_PROFILES))
+        token=(self.identity,mode,tuple(digest(self.scorer.profiles.get(k)) for k in DEFAULT_PROFILES))
         if self.role_token!=token:
             self.roles={}
             for k in DEFAULT_PROFILES:
-                for r in self.scorer.all_scores(k,'Upgraded'):
+                for r in self.scorer.all_scores(k,mode):
                     old=self.roles.get(r['id'])
                     if old is None or (r['score'],r['coverage'])>(old['score'],old['coverage']):self.roles[r['id']]=r
             self.role_token=token
@@ -258,6 +258,8 @@ class ProgressionService:
         progress=state.get('progression') or {};target=progress.get('target') or {}
         graph=self.reference();tid=target.get('tank_id')
         if tid not in graph.vehicles:raise ValueError('Target not in verified research catalogue')
+        mode=target.get('mode','Upgraded')
+        if mode not in ('Fully Configured','Upgraded'):raise ValueError('Invalid target calculation mode')
         dest=graph.vehicles[tid];e=RouteEvidence(state,self.cache.reference.active['game_version']);ledger=Ledger(e,settings)
         def blocked(reason,tank=dest):return {'status':'awaiting_sync','steps':[step(tank,'verify',reason,cost=None)],'notes':[reason],'checklist':[],'limited':False}
         if not e.unlock_known:return blocked('Synchronise verified research and initial unlocks')
@@ -270,7 +272,9 @@ class ProgressionService:
         route=[];notes=[];future_owned=set(e.owned);planned=set(done);prepared=set();optimized=set();buffers={};roles={};planned_signatures={};crew_sources={}
         def role_for(t):
             if t not in roles:
-                r=self.optimal(t);roles[t]=target['subrole'] if t==tid else r['subrole'] if r else None
+                if t==tid:roles[t]=target['subrole']
+                else:
+                    r=self.optimal(t,mode);roles[t]=r['subrole'] if r else None
             return roles[t]
         def profile_for(t):
             r=role_for(t);return self.scorer.profiles.get(key(r)) if r else None
@@ -447,11 +451,11 @@ class ProgressionService:
         if any(x.get('target_vehicle') for x in route):notes.append('Vehicle research uses captured discounts and native creation quotes for the final target only; otherwise published base XP.')
         if not e.live:notes.append('Cached account observations: reconnect to confirm decisions.')
         if settings['free_xp_enabled'] and 'free_xp' not in e.resources():notes.append('Free XP balance unavailable; none allocated.')
-        return self.result(route,e,settings,limited,notes)
-    def result(self,route,e,settings,limited=False,notes=None,checklist=None,status='active'):
+        return self.result(route,e,settings,limited,notes,mode=mode)
+    def result(self,route,e,settings,limited=False,notes=None,checklist=None,status='active',mode='Upgraded'):
         for s in route:
             if s.get('subrole') is None:
-                r=self.optimal(s['tank_id']);s['subrole']=r['subrole'] if r else None
+                r=self.optimal(s['tank_id'],mode);s['subrole']=r['subrole'] if r else None
         if route:
             s=route[0];wallet=e.resources().get('credits');buf=s.get('wallet_buffer');c=s.get('credit_cost')
             s['spending_credits']=max(0,wallet-buf) if count(wallet) is not None and count(buf) is not None else None
@@ -578,19 +582,23 @@ class ProgressionService:
 
     def finish_target(self,state,settings,e,graph,ledger,dest,subrole,buffer,limited):
         t=dest['id'];row=e.vehicle(t);sig=mounted_signature(row)
+        mode=obj(obj(state.get('progression')).get('target')).get('mode','Upgraded')
+        def finish(rows,*args,**kwargs):
+            for r in rows:r['subrole']=subrole
+            return self.result(rows,e,settings,limited,*args,mode=mode,**kwargs)
         if not sig or buffer is None or not subrole or count(e.resources().get('credits')) is None or not all(isinstance(row.get(k),list) for k in ('equipment','consumables','ammunition','crew_slots')):
-            return self.result([step(dest,'verify','Verify mounted target configuration and loadout',cost=None,buffer=buffer)],e,settings,limited)
+            return finish([step(dest,'verify','Verify mounted target configuration and loadout',cost=None,buffer=buffer)])
         isolated={**state,'progression':None}
         result=self.setup.calculate(t,subrole,'Available',settings,isolated,route_preparation=True,allowed_signature=sig,minimum_buffer=buffer,partial_target=True)
         priced=result.get('priced') or {}
         if priced.get('affordable') is not True:
-            return self.result([step(dest,'verify','Confirm affordable target preparation from current inventory and prices',cost=None,buffer=buffer)],e,settings,limited)
+            return finish([step(dest,'verify','Confirm affordable target preparation from current inventory and prices',cost=None,buffer=buffer)])
         held=installed_quantities(row);buffer=result['buffer'];route=self.basket_steps(dest,priced,buffer,held)
         deferred=[]
         crew=self.crew_steps(state,settings,dest,subrole,buffer,target=True,priced=priced,deferred=deferred)
-        if route or crew:return self.result(route+crew,e,settings,limited)
+        if route or crew:return finish(route+crew)
         if not e.live or result.get('unverified_partial'):
-            return self.result([step(dest,'verify','Confirm live inventory, prices and target completion',cost=None,buffer=buffer)],e,settings,limited)
+            return finish([step(dest,'verify','Confirm live inventory, prices and target completion',cost=None,buffer=buffer)])
         ideal=self.setup.calculate(t,subrole,'Best',settings,None,route_preparation=True)
         checklist=[]
         # Priority: battle readiness, then role-specific equipment/modules,
@@ -607,7 +615,7 @@ class ProgressionService:
         if f.get('status')=='reference_plan':
             for s in f['steps']:checklist.append('Verify field unlock '+str(s['id'])+': '+(obj(s.get('choice')).get('name') or s.get('name') or 'field modification'))
         notes=['Target owned and current affordable modeled loadout prepared; remaining improvements listed separately. Combined model/live field state still require release acceptance.']
-        return self.result([],e,settings,limited,notes,list(dict.fromkeys(checklist)),status='completed')
+        return finish([],notes,list(dict.fromkeys(checklist)),status='completed')
 
 
 def write_checklist(root,account,target,lines):

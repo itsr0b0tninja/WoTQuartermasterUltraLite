@@ -295,6 +295,33 @@ def equipment_removal_quote(items,veh,device):
     if type(kit) is not bool:raise ValueError('Kit eligibility unavailable')
     return {'id':natural(device.intCD,1,0xffffffff),'free':free,'kit':kit,'cost':price}
 
+def field_modification_state(veh):
+    """Read-only current garage progression model, never calls purchase/actions.
+    Native interface cross-checked against EU Vehicle.postProgression,
+    PostProgressionItem.iterUnorderedSteps and PostProgressionStepItem.isReceived.
+    A received step is already paid; merely unlocked means available to buy.
+    Missing APIs or incomplete rows fail the entire observation, not a zero.
+    """
+    model=veh.postProgression
+    if not boolean(model.isDefined()) or not boolean(model.isExists()):
+        return None
+    received=[];choices={};seen=set()
+    for step in model.iterUnorderedSteps():
+        sid=natural(step.stepID,1,65535)
+        if sid in seen or len(seen)>=128:raise ValueError('Invalid native field tree')
+        seen.add(sid)
+        if boolean(step.isRestricted()):continue
+        if not boolean(step.isReceived()):continue
+        received.append(sid)
+        action=step.action
+        if boolean(action.isMultiAction()) and boolean(action.isPurchased()):
+            mod=action.getPurchasedModification()
+            if mod is None:raise ValueError('Missing purchased field choice')
+            choices[text_type(sid)]=printable(mod.getTechName())
+    if not seen:raise ValueError('Missing native field steps')
+    return {'unlocked_steps':sorted(received),'choices':choices,
+            'active':boolean(model.isActive(veh)),'role_slot_active':boolean(model.isRoleSlotActive(veh))}
+
 def configuration_row(items,inv,p):
     veh=items.getVehicle(inv)
     if natural(veh.invID,1,0xffffffff)!=inv:raise ValueError('Inventory identity mismatch')
@@ -308,9 +335,7 @@ def configuration_row(items,inv,p):
         {'index':i,'slot':p.attrs(veh.optDevices.getSlot(i).item,'slotID categories','slot'),
          'dynamic':p.get('slot_dynamic',lambda i=i:veh.optDevices.getSlot(i).isDynamic)}
         for i in range(len(veh.optDevices.installed))])
-    # Full captures static fieldModification definitions, not actual unlocked choices.
-    # Do not misrepresent them as account field-mod status.
-    row['field_modification_status']=None
+    row['field_modification_status']=p.get('field_modification_status',lambda:field_modification_state(veh))
     return row
 
 def blueprint_creation_quotes(items, cd, level, xp, applied):

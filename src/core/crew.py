@@ -234,7 +234,7 @@ def perk_plan(ref,seat,profile,member=None,active_seat=None,magazine=None):
     """
     out=[]
     for r,bonus in [(seat['role'],False)]+[(r,True) for r in seat['secondary']]:
-        order=ref.ordered(r,profile,bonus,magazine)
+        order=planned_perks(ref,r,profile,bonus,magazine)
         current=trained_rows(member,r,bonus);selected={s.get('name') for s in current if isinstance(s,dict)}
         slots=[s for s in perk_slots(member) if s['role']==role(r) and s['kind']==('Bonus' if bonus else 'Primary')] if member and (not bonus or active_seat and r in active_seat['secondary']) else []
         existing=[{'id':s['name'],'name':ref.catalogue()['perks'].get(s['name'],{}).get('name',s['name']),
@@ -246,7 +246,8 @@ def perk_plan(ref,seat,profile,member=None,active_seat=None,magazine=None):
         # future cap. Display ranked alternatives separately if max is observed.
         maximum=len([s for s in slots if s['status'] not in ('Further slots unknown','Unavailable','Slots unknown')]) if slots else None
         limit=max(0,maximum-len(existing)) if maximum is not None and not any(s['status'] in ('Further slots unknown','Slots unknown','Unavailable') for s in slots) else None
-        recommended=remain if limit is None else remain[:limit]
+        cap=max(0,(3 if bonus else 6)-len(existing))
+        recommended=remain[:cap if limit is None else min(cap,limit)]
         out.append({'role':r,'bonus':bonus,'selected':existing,'recommended':recommended,'alternatives':remain[len(recommended):],'slot_limit':limit})
     return out
 
@@ -326,6 +327,75 @@ class CrewService:
         return {'status':'live' if e.live else 'cached_or_ideal','tank_id':dest_id,'tank_name':destination['name'],'subrole':profile['name'],'members':rows,'watch_ids':watch,'binding':binding,'books':book_rows,'advice':advice,'watch_roster':any(r['origin'] in ('recruit','unverified','barracks','designation_unverified') for r in rows),
                 'notes':['Crew movement restricted to tier VI+ and matching nation/primary qualification.','Training prices use native/live captured tables; options are advisory, qualification effects require in-game confirmation.','Book options share depot stock; alternatives are not simultaneous spending instructions.']}
 
+def perk_effects(p,avg):
+    """Translate captured unconditional perk coefficients at average level."""
+    if p['kind']=='situational':return [],[p['name']+' conditional']
+    if p['id']=='brotherhood':
+        return ([{'name':'crewLevel','type':'add','value':p['crew_level']*avg/100}] if numeric(p.get('crew_level')) is not None else []),[]
+    if p['id']=='camouflage':
+        # Published group effect: 80% at level 100, native maskingFactor .008/level.
+        a=next((a for a in p['args'] if a.get('paramName')=='maskingFactor' and a.get('situationalParam') is False),{})
+        v=numeric(a.get('value'))
+        if v is not None:return [{'name':'vehicleCamouflage','type':'mul','value':1+v*avg}],[]
+    effects=[];unknown=[];used=set()
+    alias={'circularVisionRadius':'vehicleCircularVisionRadius','turretAimingDispersion':'vehicleGunShotDispersionTurretRotation',
+           'shotDispersionAngle':'vehicleGunShotFullDispersion','turretRotationSpeed':'vehicleTurretRotationSpeed',
+           'shellVelocity':'allShellsVelocity','aimingTime':'vehicleGunAimSpeed'}
+    from .configuration_rules import MAP
+    mapped=set(MAP)|{'magazineGunReloadSpeed'}
+    for k in p['kpi']:
+        name=alias.get(k['name'],k['name']);v=numeric(k.get('value'))
+        if name not in mapped or v is None or k.get('type') not in ('mul','add'):continue
+        effects.append({'name':name,'type':k['type'],'value':(1+(v-1)*avg/100) if k['type']=='mul' else v*avg/100});used.add(name)
+    for a in p['args']:
+        n=a.get('paramName');name=alias.get(n,n);v=numeric(a.get('value'))
+        if name not in mapped or name in used or a.get('situationalParam') is not False or a.get('measureType')!='percents' or v is None:continue
+        factor=1+v*avg
+        # Aim speed is a speed multiplier; when the native term is time, invert it.
+        if name=='vehicleGunAimSpeed' and factor>0:factor=1/factor if n=='aimingTime' else factor
+        if factor>0:
+            effects.append({'name':name,'type':'mul','value':factor});used.add(name)
+    if not effects:unknown.append(p['name'])
+    return effects,unknown
+
+def planned_perks(ref,role_key,profile,bonus=False,magazine=False):
+    """Shared reference/target ordering: group priorities and native direct
+    scoring benefits, then established role-specific utility order."""
+    from .configuration_rules import MAP
+    w=weights(profile);cat=ref.catalogue()['perks']
+    common=['brotherhood']
+    if sum(w.get(k,0) for k in ('still','moving','firecamo'))>0:common.append('camouflage')
+    if w.get('hp',0)>0:common.append('repair')
+    priority=[] if bonus else [cat[i] for i in common if i in cat and role_key in cat[i]['roles']]
+    initial=ref.ordered(role_key,profile,bonus,magazine)
+    def direct(p):
+        effects,_=perk_effects(p,100)
+        value=sum(w.get(f,0) or (w.get('bloom',0)/3 if f.startswith('bloom') else 0)
+                  for e in effects for f in MAP.get(e['name'],((),False,0))[0])
+        if p['id']=='loader_magMastery':value+=w.get('dpm',0)
+        return value
+    ordered=sorted(initial,key=lambda p:-direct(p))
+    first={p['id'] for p in priority}
+    return priority+[p for p in ordered if p['id'] not in first and p['kind']!='common']+[p for p in ordered if p['id'] not in first and p['kind']=='common']
+
+def ideal_crew(ref,layout,profile,magazine=False):
+    """Reference crew, not a roster: six primary perks, three per secondary.
+    Select common perks consistently on every seat and average repeated roles.
+    """
+    if not layout:return None,[],['crew layout']
+    cat=ref.catalogue()['perks'];seats=[]
+    for seat in layout:
+        roles={}
+        for r,bonus in [(seat['role'],False)]+[(r,True) for r in seat['secondary']]:
+            roles[r]=[p['id'] for p in planned_perks(ref,r,profile,bonus,magazine)[:3 if bonus else 6]]
+        seats.append({'slot':seat['slot'],'role':seat['role'],'perks':roles})
+    effects=[];unknown=set()
+    for pid,p in cat.items():
+        relevant=[pid in seat['perks'].get(seat['role'],[]) if p['kind']=='common' else any(pid in seat['perks'][r] for r in seat['perks'] if r in p['roles']) for seat in seats if p['kind']=='common' or set(seat['perks'])&set(p['roles'])]
+        if not relevant or not any(relevant):continue
+        rows,missing=perk_effects(p,100*sum(relevant)/len(relevant));effects.extend(rows);unknown.update(missing)
+    return seats,[{'effects':effects,'crew_layout':layout}],sorted(unknown)
+
 def crew_projection(ref,tank,e):
     """Direct, unconditional model only, using actual selected skills and the
     native repeated-role average. Do not treat a future recommendation as active.
@@ -360,27 +430,8 @@ def crew_projection(ref,tank,e):
             continue
         if None in levels:unknown.add(p['name']+' efficiency');continue
         avg=sum(levels)/len(levels)
-        if p['kind']=='situational':unknown.add(p['name']+' conditional');continue
-        mapped=False
-        # Prefer native KPI if directly mapped; arguments cover skills without KPI.
-        used=set()
-        alias={'circularVisionRadius':'vehicleCircularVisionRadius','turretAimingDispersion':'vehicleGunShotDispersionTurretRotation',
-               'shotDispersionAngle':'vehicleGunShotFullDispersion','turretRotationSpeed':'vehicleTurretRotationSpeed',
-               'shellVelocity':'allShellsVelocity','aimingTime':'vehicleGunAimSpeed'}
-        from .configuration_rules import MAP
-        for k in p['kpi']:
-            name=alias.get(k['name'],k['name']);v=numeric(k.get('value'))
-            if name not in MAP or v is None or k.get('type') not in ('mul','add'):continue
-            effects.append({'name':name,'type':k['type'],'value':(1+(v-1)*avg/100) if k['type']=='mul' else v*avg/100});used.add(name);mapped=True
-        for a in p['args']:
-            n=a.get('paramName');name=alias.get(n,n);v=numeric(a.get('value'))
-            if name not in MAP or name in used or a.get('situationalParam') is not False or a.get('measureType')!='percents' or v is None:continue
-            # Aiming-time coefficients are inverse to aiming-speed KPI.
-            factor=1+v*avg
-            if name=='vehicleGunAimSpeed' and n=='aimingTime' and factor>0:factor=1/factor
-            if factor>0:
-                effects.append({'name':name,'type':'mul','value':factor});used.add(name);mapped=True
-        if not mapped:unknown.add(p['name'])
+        rows,missing=perk_effects(p,avg)
+        effects.extend(rows);unknown.update(missing)
     return ([{'effects':effects}] if effects else []),sorted(unknown)
 
 def training_options(catalogue,e,settings,*,retrain=False,recruit=False):

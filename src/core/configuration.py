@@ -6,8 +6,8 @@ from itertools import product
 from math import floor, isfinite
 from .compatibility import records, observed, compact_id
 from .suitability import signature
-from .crew import CrewService,crew_projection,training_budget
-from .configuration_rules import FieldTrees, vehicle_filter, kpis, project, merit, currency, numeric, field_budget
+from .crew import CrewService,crew_projection,training_budget,ideal_crew
+from .configuration_rules import FieldTrees, vehicle_filter, kpis, project, merit, currency, numeric, field_budget, active_field_effects, configured_projection, configured_merit
 from .playstyles import key
 from .affordability import AccountEvidence, installed_quantities, evaluate, loadout_buffer, spending_limits, money, count
 
@@ -196,16 +196,20 @@ class SetupReference:
                     variants.append(((u-base)*n/capacity,bundle(a.items())))
         return sorted(variants,key=lambda x:-x[0])
 
-def fitting_sets(items,entries,slots,weights,*,mounted=None,allow_new=True,beam=30,attrs=None,vehicle=None,upgraded=False,removal_quotes=None):
+def fitting_sets(items,entries,slots,weights,*,mounted=None,allow_new=True,beam=30,attrs=None,vehicle=None,upgraded=False,removal_quotes=None,mechanics=None,layout=None):
     """Bounded alternatives, retain occupied slots (no assumed demount cost)."""
     lookup={i["id"]:i for i in items};allowed={(r["slot"],r["item_id"]) for r in entries if r["category"]=="equipment" and r["allowed"]}
     choices=[(0.,[])]
     def benefit(i,categories):
-        return merit(attrs,[{**i,"slot_categories":categories}],weights) if attrs is not None else alignment(i,weights,categories)
+        return configured_merit(attrs,[{**i,"slot_categories":categories}],weights,mechanics,layout) if attrs is not None and mechanics is not None and layout else merit(attrs,[{**i,"slot_categories":categories}],weights) if attrs is not None else alignment(i,weights,categories)
+    utilities={}
     def utility(i,categories):
+        cache_key=(i["id"],tuple(categories))
+        if cache_key in utilities:return utilities[cache_key]
         # Include conditional/aggregate evidence in ordering only, separate from ordinary projection.
         residual={**i,"effects":[e for e in i.get("effects",[]) if e.get("type")=="aggregateMul"]}
-        return benefit(i,categories)+alignment(residual,weights,categories)
+        utilities[cache_key]=benefit(i,categories)+alignment(residual,weights,categories)
+        return utilities[cache_key]
     for slot in slots:
         index=slot["index"];categories=(slot.get("slot") or {}).get("categories",[])
         existing=mounted[index] if mounted is not None and index<len(mounted) else None
@@ -238,11 +242,14 @@ def consumable_sets(items,entries,weights=None,attrs=None):
     slots=sorted({s for s,i in allowed if any(x["id"]==i for x in items)})
     if not slots:return []
     opts=[[i for i in items if (s,i["id"]) in allowed] for s in slots]
-    sets=[]
+    sets=[];seen=set()
     for rows in product(*opts):
         families=[next((k for k in ("repairkit","medkit","extinguisher","fuel","stimulator") if k in i["tags"]),None) for i in rows]
         if None in families or len(set(families))!=len(families):continue
         if len(slots)>=2 and not {"repairkit","medkit"}.issubset(families):continue
+        identity=tuple(sorted(i["id"] for i in rows))
+        if identity in seen:continue
+        seen.add(identity)
         # Ordinary safety supplies are retained; the third slot compares mobility
         # KPI gains to the automatic extinguisher. Crew bonus awaits Section 07.
         base=sum("premium_equipment" in i["tags"] for i in rows)/1000
@@ -299,7 +306,7 @@ class SetupService:
         vehicle=self.cache.get("vehicle",tank)
         if not vehicle:raise ValueError("Unknown tank")
         if subrole=="Automatic":
-            result=self.scorer.optimal(tank,"Upgraded")
+            result=self.scorer.optimal(tank,"Fully Configured" if self.scorer.available("Fully Configured") and vehicle.get("researchable") else "Upgraded")
             if not result:raise ValueError("No sufficiently covered role preview")
             subrole=result["subrole"]
         p=self.scorer.profiles.get(key(subrole));weights=role_weights(p)
@@ -311,22 +318,24 @@ class SetupService:
         slots=native.get("slots") or [];slots=[s for s in slots if type(s.get("index")) is int and not s.get("dynamic")]
         evidence=AccountEvidence(state,self.cache.reference.active["game_version"]);live=evidence.vehicle(tank)
         crew_plan=self.crew.plan(tank,p["name"],state,settings)
-        crew_effects,crew_unknown=crew_projection(self.crew.ref,tank,evidence) if mode=="Available" else ([],["ideal crew effects and exact slot caps not yet fully verified"])
+        crew_effects,crew_unknown=crew_projection(self.crew.ref,tank,evidence) if mode=="Available" else ([],[])
+        layout=self.crew.ref.layout(tank) or []
+        crew_names={i:p["name"] for i,p in self.crew.ref.catalogue()["perks"].items()} if mode=="Best" else {}
         installed=installed_quantities(live);known_unowned=isinstance(live,dict) and live.get("inventory_id") is None
         owned=isinstance(live,dict) and live.get("inventory_id") is not None
         progress=(state or {}).get("progression") or {};route=progress.get("route") or [];step=route[0] if route and isinstance(route[0],dict) else {}
         active=bool(progress.get("target") and progress["target"].get("status")!="completed");active_buffer=step.get("wallet_buffer");objective=step.get("credit_cost")
         # Active route reserve is supplied by the progression engine; until its first verified calculation spending is unknown.
-        notes=["Module score is a historical preview; ordinary supported equipment and field KPIs are composed into an advisory performance projection, not live combined-stat proof.",
-               "Ammo compares observed penetration and velocity while preserving the reference special-purpose allocation; planner considers up to 30% replacement. Crew food has a documented crew-level benefit; exact conversion into vehicle statistics remains unverified.",
+        notes=["Module score is a historical preview; ordinary supported equipment, crew and field KPIs are composed into a reference performance projection, not live combined-stat proof.",
+               "Ammo compares observed penetration and velocity while preserving the reference special-purpose allocation; planner considers up to 30% replacement. Crew-level bonuses use an ordinary-stat estimate; special mechanisms and exact live stacking remain unverified.",
                "Available retains non-free-removable equipment unless a verified removal transaction is supplied. Depot bounty/experimental upgrades use captured upgrade prices and the exact native currency."]
         if vehicle["researchable"] and cat["rules"].get("load",{}).get("suspension_load_restriction") is False:
             notes.append("Published researchable-vehicle rule excludes suspension load restrictions; historical component checks still are not live compatibility.")
         else:notes.append("Suspension load compatibility not verified.")
         # Static field tree resolved from exact role tags or Tier XI file path.
-        if vehicle["tier"]>=6:notes.append("Field modification plan and unlock costs shown separately; live unlocked/purchased state is not exposed by the connector yet.")
+        if vehicle["tier"]>=6:notes.append("Field modification plan and unlock costs shown separately; only captured live unlocked/purchased state is applied.")
         special=[i["name"] for i in cat["items"]["consumables"] if i["internal"] not in NORMAL_CONSUMABLES and any(r["category"]=="consumables" and r["allowed"] and r["item_id"]==i["id"] for r in entries)]
-        if special:notes.append("Stock-fit food/fuel alternatives (food crew-level conversion unverified): "+", ".join(special))
+        if special:notes.append("Stock-fit food/fuel alternatives (ordinary crew-level estimate): "+", ".join(special))
         fallback=None;partial=None;selected=None;best_result=None;best_key=None;partial_candidates=[];retained_candidates=[]
         for option in options:
             sig=signature(option["modules"])
@@ -335,6 +344,15 @@ class SetupService:
             available=mode=="Available"
             modules=[{**self.ref.item(category,native_cat,mid),"unlock":True} for (category,native_cat),mid in zip(MODULES,sig)]
             attrs=option["attrs"];field=self.ref.field_plan(vehicle,c,weights,attrs)
+            mechanics=option.get("mechanics",{});clip=mechanics.get("clip") or []
+            magazine=len(clip)==2 and type(clip[0]) is int and clip[0]>1 and not mechanics.get("special")
+            if not available:
+                reference_crew,crew_effects,crew_unknown=ideal_crew(self.crew.ref,layout,p,magazine)
+                field_effects=field["effects"];field_unknown=[]
+            else:
+                reference_crew=None
+                field_effects,field_unknown=active_field_effects(field,live)
+
             extra_ammo=sum(int(numeric(e.get("value")) or 0) for m in field["effects"] for e in m["effects"] if e.get("name")=="additionalShellAmmoCapacity" and e.get("type")=="add") if not available else 0
             actual_capacity=(live or {}).get("ammo_capacity") if available and owned and ((live.get("modules") or {}).get("gun") or {}).get("id")==sig[5] and ((live.get("modules") or {}).get("turret") or {}).get("id")==sig[4] else None
             ammo_choices=self.ref.ammunition(native,option["modules"],weights,extra_ammo,actual_capacity)
@@ -347,7 +365,7 @@ class SetupService:
             fit_slots=slots
             if available and owned and isinstance(live.get("equipment_slots"),list):
                 observed_slots=live["equipment_slots"]
-                if len(observed_slots)==len(slots) and all(isinstance(x.get("slot"),dict) and isinstance(x["slot"].get("categories"),list) for x in observed_slots):fit_slots=observed_slots
+                if len(observed_slots)==len(slots) and all(isinstance(x,dict) and x.get("index")==index and type(x.get("dynamic")) is bool and isinstance(x.get("slot"),dict) and isinstance(x["slot"].get("categories"),list) and all(isinstance(k,str) for k in x["slot"]["categories"]) for index,x in enumerate(observed_slots)):fit_slots=observed_slots
             if not available and field.get("slot"):
                 # Only one extra category can be selected. Test that slot against
                 # all four recorded category choices; never assign multiple new bonuses.
@@ -376,13 +394,13 @@ class SetupService:
                     if quote.get("crystal",0)>evidence.resources().get("bonds",0):return False
                     return True
                 equip_items=[i for i in equip_items if obtainable(i)]
-            equipment=[a for variant in slot_variants for a in fitting_sets(equip_items,entries,variant,weights,mounted=mounted,allow_new=allow_new,attrs=attrs,vehicle=vehicle,upgraded=not stock_fit,removal_quotes=removal_quotes)]
+            equipment=[a for variant in slot_variants for a in fitting_sets(equip_items,entries,variant,weights,mounted=mounted,allow_new=allow_new,attrs=attrs,vehicle=vehicle,upgraded=not stock_fit,removal_quotes=removal_quotes,mechanics=mechanics,layout=layout)]
             equipment.sort(key=lambda a:-a[0])
             included={(cat,mid) for (cat,_),mid in zip(MODULES,signature(stock) or ())} if known_unowned else set()
             tank_item=[dict(id=tank,name=vehicle["name"],category="vehicle",count=1,base=vehicle["base_buy"],unlock=True)] if known_unowned else []
             for eq_score,eq in equipment or [(0,[])]:
                 for con_score,con in cs or [(0,[])]:
-                  projected,unsupported=project(attrs,eq+con+(field["effects"] if not available else crew_effects))
+                  projected,unsupported=configured_projection(attrs,eq+con+field_effects+crew_effects,mechanics,layout)
                   potential=projector(option,projected)
                   for ammo_score,ammo in ammo_choices or [(0,None)]:
                     items=tank_item+modules+(ammo or [])+eq+con
@@ -400,9 +418,11 @@ class SetupService:
                     result=dict(tank=vehicle,role=p["role"],subrole=p["name"],mode=mode,score=option["score"],coverage=option["coverage"],
                                 items=items,priced=priced,buffer=selected_buffer,buffer_quality=buffer_quality,
                                 stock_fit=stock_fit,complete=complete,notes=notes,field_plan=field,watch_ids=list(dict.fromkeys([tank]+[i["id"] for i in items])),
-                                slot_suggestions=[(i["slot"],i["slot_categories"]) for i in eq if i.get("slot_categories") and not any(s["index"]==i["slot"] and (s.get("slot") or {}).get("categories") for s in slots) and field.get("slot")])
-                    result["projected_attrs"]=projected;result["unsupported_effects"]=unsupported+crew_unknown
+                                slot_suggestions=[(i["slot"],i["slot_categories"]) for i in eq if i.get("slot_categories") and not any(s["index"]==i["slot"] and (s.get("slot") or {}).get("categories") for s in slots) and field.get("slot") and not available])
+                    result["projected_attrs"]=projected;result["unsupported_effects"]=unsupported+crew_unknown+field_unknown
                     result["crew_plan"]=crew_plan
+                    result["reference_crew"]=reference_crew
+                    result["reference_perk_names"]=crew_names
                     # Evaluate equipment + consumable + field effects as one profile
                     # estimate against the same module reference. Account restrictions
                     # affect choice, not scoring weights.
@@ -430,7 +450,17 @@ class SetupService:
 
         if best_result:return best_result
         if selected:
-            budget=selected["priced"];actual=field_budget(selected["field_plan"],live,budget["limits"].get("credits"),(live or {}).get("xp"),budget.get("free_xp_available"),budget["total"].get("credits",0))
+            budget=selected["priced"]
+            combat=(live or {}).get("xp");free=budget.get("free_xp_available")
+            # Optional field choices must not consume XP reserved by the active
+            # route; route preparation itself prioritises mandatory loadout and
+            # crew and leaves field work for the final checklist.
+            if active:
+                reserved=[r for r in route if r.get("kind")=="research" and not r.get("forecast")]
+                if type(combat) is int:combat=max(0,combat-sum(r.get("combat_xp",0) or 0 for r in reserved if r.get("tank_id")==tank))
+                if type(free) is int:free=max(0,free-sum(r.get("free_xp",0) or 0 for r in reserved))
+            actual=field_budget(selected["field_plan"],live,budget["limits"].get("credits"),combat,free,budget["total"].get("credits",0))
+            if route_preparation and actual["status"]=="known_state":actual={**actual,"status":"deferred_optional"}
             selected["field_budget"]=actual
             if actual["status"]=="known_state" and actual["credits"]:
                 budget["total"]["credits"]=budget["total"].get("credits",0)+actual["credits"]

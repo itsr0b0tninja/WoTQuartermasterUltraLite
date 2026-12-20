@@ -12,6 +12,7 @@ from ..core.foundation import (DEFAULTS, MAX_NUMBER, POLICIES, ROLES, VERSION,
                                 PRIORITY_SECONDS, GENERAL_SECONDS, rules)
 from ..core.playstyles import Profiles, DEFAULT_PROFILES, LABELS, key, digest
 from ..core.suitability import Suitability
+from ..core.configured import ConfiguredProvider
 from ..core.configuration import SetupService
 from ..core.progression import ProgressionService,RouteEvidence,write_checklist
 from ..core.progress import ProgressAdvice, current_tank, latest_objective, objective_text, brief_step
@@ -435,7 +436,7 @@ class Window(QMainWindow):
 
     def set_reference(self, cache, note):
         self.reference_cache = cache
-        self.scorer = Suitability(cache) if cache is not None and hasattr(cache,"identity") else None
+        self.scorer = Suitability(cache, ConfiguredProvider(cache)) if cache is not None and hasattr(cache,"identity") else None
         self.setup_service = SetupService(cache,self.scorer) if self.scorer else None
         self.route_service=ProgressionService(cache,self.scorer,self.setup_service) if self.scorer else None
         self.route_token=None;self.route_epoch+=1
@@ -601,7 +602,7 @@ class Window(QMainWindow):
         body.addLayout(mode_form)
         self.calculate = unavailable_button("Calculate")
         body.addWidget(self.calculate)
-        self.calc_note=label("Fully Configured scores require the configuration and crew engines.", "muted")
+        self.calc_note=label("Fully Configured uses reference-based equipment, crew and field projections.", "muted")
         body.addWidget(self.calc_note)
         layout.addWidget(box)
         box, body = panel("Results")
@@ -641,7 +642,7 @@ class Window(QMainWindow):
         ready=self.scorer is not None and self.scorer.available(mode)
         busy=self.score_future is not None
         self.calculate.setEnabled(ready and not busy and (any(c.isChecked() for c in self.tiers.values()) if self.by_role.isChecked() else self.calc_tank.current_data() is not None))
-        self.calc_note.setText("Historical module previews; load compatibility and incomplete attributes may be unverified." if mode=="Upgraded" else "Fully Configured: complete equipment, crew and field-modification calculations pending (Sections 06–07).")
+        self.calc_note.setText("Historical module previews; load compatibility and incomplete attributes may be unverified." if mode=="Upgraded" else "Fully Configured: coherent reference setup estimates; conditional effects, special gun mechanics and live exact stacking may be unverified.")
         self.confirm_target.setEnabled(bool(self.result_rows and self.preview_account and self.result_select.current_data() is not None and self.preview_account==self.rendered_account_key and not busy))
 
     def direct_tank_selected(self, _):
@@ -707,6 +708,7 @@ class Window(QMainWindow):
             self.invalidate_calculation();return
         epoch=self.score_epoch
         text=f"Set {row['name']} as the active progression target for {state['username'] or 'this account'}? Existing route and advice will be replaced. The research route will be recalculated."
+        if row.get("quality")=="reference_configured_projection":text+="\n\nThis is a provisional reference projection, not a verified live configuration."
         if QMessageBox.question(self,"Confirm progression target",text)!=QMessageBox.StandardButton.Yes:return
         # The Accounts transaction checks the selected identity again.
         try:
@@ -960,7 +962,7 @@ class Window(QMainWindow):
                 lines.append(f"{category} — {item['name']} ×{item['count']}"+(f" | {cats} slot" if cats else ""))
         field=r.get("field_plan") or {}
         if field.get("status") not in (None,"not_applicable"):
-            lines.append("Field modifications — reference ideal plan; existing unlocks and paid choices not yet observed")
+            lines.append("Field modifications — reference ideal plan; "+("verified existing unlocks and paid choices" if (r.get("field_budget") or {}).get("status")=="known_state" else "existing unlocks and paid choices unverified"))
             if field.get("tree"):lines.append("Game tree: "+field["tree"])
             if field.get("xp") is not None:lines.append(f"From zero: {field['xp']:,} XP + {field['credits']:,} credits (not included in current Available basket)")
             for step in field.get("steps",[]):
@@ -974,6 +976,8 @@ class Window(QMainWindow):
             budget=r.get("field_budget") or {}
             if budget.get("status")=="from_zero_forecast":
                 lines.append(f"Conditional field spend from zero after loadout: {budget['credits']:,} credits; {budget['combat_xp']:,} combat XP; {budget['free_xp']:,} free XP — verify existing unlocks first")
+            elif budget.get("status")=="deferred_optional":
+                lines.append("Field improvements deferred behind mandatory loadout and crew preparation.")
             elif budget.get("status")=="known_state":
                 lines.append(f"Incremental field spend included: {budget['credits']:,} credits; {budget['combat_xp']:,} combat XP; {budget['free_xp']:,} free XP")
         for slot,categories in r.get("slot_suggestions",[]):
@@ -989,6 +993,11 @@ class Window(QMainWindow):
                 lines.append("Loadout + crew forecast: "+coins(joint))
             for t in cb["rows"]:
                 lines.append("  "+t["name"]+" — "+coins({k:t["quote"][k] for k in ("credits","gold") if t["quote"][k]})+" ("+t["quote"]["quality"]+")")
+        if r.get("reference_crew") and self.setup_service:
+            perks=r.get("reference_perk_names",{})
+            lines.append("Ideal crew used in the projected score:")
+            for seat in r["reference_crew"]:
+                lines.append("  Seat "+str(seat["slot"]+1)+": "+", ".join(role+": "+", ".join(perks.get(i,i) for i in ids) for role,ids in seat["perks"].items()))
         if r.get("crew_plan"):
             lines.extend(self.crew_lines(r["crew_plan"],r["mode"]=="Available"))
             self.setup_crew_watch=r["crew_plan"].get("watch_ids",[]);self.setup_roster_watch=r["crew_plan"].get("watch_roster",False)

@@ -20,6 +20,7 @@ def ids(value):
     return [int(v) for v in str(value).split() if v.isdecimal()]
 
 def numeric(value):
+    if type(value) in (int,float):return value if isfinite(value) else None
     try:
         if isinstance(value,bool):return None
         v=float(value)
@@ -85,10 +86,10 @@ MAP={
  "vehicleEnginePower":(("power",),False,0), "vehicleAllGroundRotationSpeed":(("traverse",),False,1),
  "vehicleTurretOrCuttingRotationSpeed":(("guntraverse",),False,1), "vehicleTurretRotationSpeed":(("guntraverse",),False,1),
  "vehicleForwardMaxSpeed":(("speed",),False,1),"vehicleBackwardMaxSpeed":(("reverse",),False,1),
- "vehicleCamouflage":(("still","moving"),False,0),"vehicleInvisibilityAfterShot":(("firecamo",),False,0),
+ "vehicleCamouflage":(("still","moving","firecamo"),False,0),"vehicleInvisibilityAfterShot":(("firecamo",),False,0),
  "allShellDamage":(("alpha",),False,1),"allShellsVelocity":(("velocity",),False,1),
  "standardShellPenetration":(("pen",),False,1),"standardShellVelocity":(("velocity",),False,1),
- "gunDepression":(("depression",),False,1),
+ "gunDepression":(("depression",),False,-1),
 }
 
 def effect_vector(item,slot_categories=()):
@@ -107,12 +108,12 @@ def project(attrs,items):
     for item in items:
         for e in effect_vector(item,item.get("slot_categories",[])):
             name=e.get("name");m=MAP.get(name);v=numeric(e.get("value"))
-            if e.get("type")=="classMul" and name in ("vehicleCamouflage","vehicleStillCamouflage") and v is not None:
+            if e.get("type")=="classMul" and name in ("vehicleCamouflage","vehicleStillCamouflage","vehicleStillCamouflageDeluxe") and v is not None:
                 # Published class-specific concealment KPI is a percentage-point
                 # addition, not a relative multiplier (checked against isolated
                 # native effect samples). Nets only change stationary concealment.
                 delta=(v-1)*100
-                if name=="vehicleStillCamouflage" and not item.get("stationary"):continue
+                if name in ("vehicleStillCamouflage","vehicleStillCamouflageDeluxe") and not item.get("stationary"):continue
                 adds["still"]+=delta
                 if name=="vehicleCamouflage":adds["moving"]+=delta
                 if numeric(attrs.get("still")) and numeric(attrs.get("firecamo")) is not None:adds["firecamo"]+=delta*attrs["firecamo"]/attrs["still"]
@@ -135,9 +136,100 @@ def project(attrs,items):
     # Alpha and DPM are related; do not invent reload changes for multi-gun modes.
     return result,sorted(unsupported)
 
+def configured_projection(attrs,items,mechanics,layout):
+    """Reference-only combined projection. Absolute native terms are applied
+    using the observed mass/cycle; an ordinary crew-efficiency coefficient
+    is calibrated against raw vs calculated game parameters. Never claim
+    server-exact stacking or apply ordinary reload modifiers to special guns.
+    """
+    from .suitability import ballistic
+    crew_bonus=0.;reload_factor=1.;reload_add=0.;clip_add=0.;power_add=0.;ordinary=[];unknown=set()
+    clip=mechanics.get('clip') or [];magazine=len(clip)==2 and type(clip[0]) is int and clip[0]>1
+    cycle_valid=not mechanics.get('special') and len(clip)==2 and numeric(mechanics.get('reload')) is not None and mechanics['reload']>0
+    for item in items:
+        es=[]
+        for e in effect_vector(item,item.get('slot_categories',[])):
+            name=e.get('name');v=numeric(e.get('value'));typ=e.get('type')
+            if name=='crewLevel' and v is not None:
+                if typ=='mul':crew_bonus+=(v-1)*100
+                elif typ=='add':crew_bonus+=v
+                else:unknown.add(name)
+            elif name in ('vehicleGunReloadTime','magazineGunReloadSpeed','reloadTimeInClip') and v is not None:
+                if not cycle_valid:unknown.add(name+' (special/unknown cycle)');continue
+                if name=='magazineGunReloadSpeed' and not magazine:continue
+                if name=='reloadTimeInClip' and magazine and typ=='add':clip_add+=v
+                elif name!='reloadTimeInClip' and typ=='mul' and v>0:reload_factor*=v
+                elif name!='reloadTimeInClip' and typ=='add':reload_add+=v
+                else:unknown.add(name)
+            elif name=='vehicleEnginePower' and typ=='add' and v is not None:power_add+=v
+            elif name in ('gunTraverse','turretTraverse','standardShellDamage','nonHEShellDamage','basicShellDamage'):
+                # Native signs and shell-specific modes must be reconciled before
+                # mapping to the generic scored primary-shell and arc attributes.
+                unknown.add(name)
+            else:es.append(e)
+        ordinary.append({**item,'effects':es,'slot_categories':[]})
+    out,missing=project(attrs,ordinary);unknown.update(missing)
+    # Current base configuration observations already contain the default
+    # commander contribution for non-commander seats (e.g. raw 14s, 13.423s
+    # calculated); apply only the incremental crew-efficiency bonus.
+    # 0.43% per point is the normalised historical coefficient, an estimate
+    # rather than an exact calibration for every vehicle mechanic.
+    def factor(role):
+        seats=[x for x in layout if role in [x['role']]+x.get('secondary',[])]
+        if not seats:return 1.
+        ratios=[]
+        for x in seats:
+            base=100 if x['role']=='commander' else 110
+            extra=crew_bonus if base==100 else crew_bonus*1.1
+            ratios.append((.5+.00375*(base+extra))/(.5+.00375*base))
+        return sum(ratios)/len(ratios)
+    if crew_bonus and layout:
+        for f,role,inverse in (('view','commander',False),('accuracy','gunner',True),('aim','gunner',True),
+                               ('guntraverse','gunner',False),('traverse','driver',False),('terrain','driver',True)):
+            if numeric(out.get(f)) is not None:out[f]*=(1/factor(role) if inverse else factor(role))
+        if cycle_valid:reload_factor/=factor('loader')
+        else:unknown.add('crewLevel (special/unknown reload cycle)')
+    elif crew_bonus:unknown.add('crewLevel (missing layout)')
+    weight=numeric(mechanics.get('weight'))
+    if power_add:
+        if weight and weight>0 and numeric(out.get('power')) is not None:out['power']+=power_add/weight
+        else:unknown.add('vehicleEnginePower absolute (missing mass)')
+    if cycle_valid and numeric(out.get('alpha')) is not None and numeric(attrs.get('dpm')) is not None:
+        n=clip[0];interval=numeric(clip[1]) or 0
+        duration=mechanics['reload']*reload_factor+reload_add+(n-1)*(interval+clip_add)
+        if n>0 and duration>0 and interval+clip_add>=0:
+            old=mechanics['reload']+(n-1)*interval
+            # Preserve observed rounding; adjust only the changed cycle and damage.
+            if attrs.get('alpha'):out['dpm']=attrs['dpm']*(out['alpha']/attrs['alpha'])*old/duration
+            if n>1 and clip_add and interval+clip_add>0 and numeric(out.get('burst')) is not None:
+                out['burst']=out['alpha']*min(n,1+int(5/(interval+clip_add)))
+            elif numeric(out.get('burst')) is not None and attrs.get('alpha'):out['burst']*=out['alpha']/attrs['alpha']
+        else:unknown.add('reload cycle invalid')
+    if numeric(out.get('velocity')) is not None and out.get('velocity')!=attrs.get('velocity'):
+        r,t=ballistic(out['velocity'],mechanics.get('gravity'),mechanics.get('elevation'))
+        if r is not None:out['range']=r;out['travel']=-t if t is not None else None
+    for f in ('still','moving','firecamo'):
+        if numeric(out.get(f)) is not None:out[f]=min(100,max(0,out[f]))
+    return out,sorted(unknown)
+
+def configured_merit(attrs,items,weights,mechanics,layout):
+    projected,_=configured_projection(attrs,items,mechanics,layout)
+    return relative_merit(attrs,projected,weights)
+
+def relative_merit(attrs,projected,weights):
+    total=0.
+    for field,w in weights.items():
+        if not w:continue
+        fs=('bloomm','bloomh','bloomt') if field=='bloom' else (field,)
+        vals=[(projected[f]-attrs[f])/abs(attrs[f]) for f in fs if numeric(attrs.get(f)) not in (None,0) and numeric(projected.get(f)) is not None]
+        if vals:total+=w*sum(vals)/len(vals)
+    return total
+
+
 def merit(attrs,items,weights):
     projected,_=project(attrs,items);total=0.
     for field,w in weights.items():
+        if not w:continue
         fs=("bloomm","bloomh","bloomt") if field=="bloom" else (field,)
         values=[(projected[f]-attrs[f])/abs(attrs[f]) for f in fs if numeric(attrs.get(f)) not in (None,0) and numeric(projected.get(f)) is not None]
         if values:total+=w*sum(values)/len(values)
@@ -206,6 +298,33 @@ class FieldTrees:
                 "tree":tree["name"],"root":d.get("rootStep"),"source":member,"xp":totals["xp"] if not unknown else None,"credits":totals["credits"] if not unknown else None,
                 "slot":slot,"unknown":unknown}
 
+def field_observation(plan,state):
+    """Validate exact observed IDs and selected pair names. Missing and empty
+    are distinct; no inference from elite status or a static tree definition."""
+    if plan.get('status')!='reference_plan':return None
+    observed=(state or {}).get('field_modification_status')
+    if not isinstance(observed,dict) or not isinstance(observed.get('unlocked_steps'),list) or not isinstance(observed.get('choices'),dict):return None
+    byid={s['id']:s for s in plan['steps']};raw=observed['unlocked_steps']
+    if any(type(i) is not int or i not in byid for i in raw) or len(set(raw))!=len(raw):return None
+    unlocked=set(raw);choices=observed['choices']
+    for k,v in choices.items():
+        if not isinstance(k,str) or not k.isdigit() or int(k) not in unlocked or not isinstance(v,str) or v not in {x['name'] for x in byid[int(k)].get('choices',[])}:return None
+    return unlocked,choices
+
+def active_field_effects(plan,state):
+    seen=field_observation(plan,state)
+    if seen is not None and (state.get('field_modification_status') or {}).get('active') is not True:return [],['field modifications not confirmed active']
+    if seen is None:return [],['actual field unlock/choice state unavailable'] if plan.get('status')!='not_applicable' else []
+    unlocked,choices=seen;effects=[]
+    for row in plan['steps']:
+        if row['id'] not in unlocked:continue
+        if row.get('type')=='pair_modification':
+            selected=next((c for c in row.get('choices',[]) if c['name']==choices.get(str(row['id']))),None)
+            if selected and selected['effects']:effects.append({'effects':selected['effects']})
+        elif row.get('effects'):effects.append({'effects':row['effects']})
+    return effects,[]
+
+
 def field_budget(plan,vehicle_state,credit_budget,combat_xp,free_xp,spent_credits=0):
     """Ordered incremental field plan using verified state when available.
 
@@ -219,16 +338,11 @@ def field_budget(plan,vehicle_state,credit_budget,combat_xp,free_xp,spent_credit
         return {"status":"elite_or_ownership_unverified","steps":[]}
     if any(type(x) is not int or x<0 for x in (credit_budget,combat_xp,free_xp,spent_credits)):
         return {"status":"balances_unavailable","steps":[]}
-    observed=vehicle_state.get("field_modification_status")
-    known=isinstance(observed,dict) and isinstance(observed.get("unlocked_steps"),list) and isinstance(observed.get("choices"),dict)
+    seen=field_observation(plan,vehicle_state)
+    known=seen is not None
+    if known and vehicle_state["field_modification_status"].get("active") is False:return {"status":"inactive","steps":[]}
     byid={s["id"]:s for s in plan["steps"]}
-    if known and (any(type(i) is not int or i not in byid for i in observed["unlocked_steps"]) or
-                  any(not str(k).isdigit() or int(k) not in byid or not isinstance(v,str) for k,v in observed["choices"].items())):known=False
-    if known and any(int(k) not in observed["unlocked_steps"] or
-                     v not in {c["name"] for c in byid[int(k)].get("choices",[])}
-                     for k,v in observed["choices"].items()):known=False
-    unlocked=set(observed["unlocked_steps"]) if known else set()
-    choices=observed["choices"] if known else {}
+    unlocked,choices=seen if known else (set(),{})
     credit=max(0,credit_budget-spent_credits);xp=combat_xp;fxp=free_xp
     selected=[];done=set();root=plan.get("root")
     while True:

@@ -63,6 +63,26 @@ class ModTests(unittest.TestCase):
         device.mayRemove=lambda veh:(False,'unavailable')
         self.assertIsNone(m.equipment_removal_quote(items,object(),device))
 
+    def test_field_readback_distinguishes_received_available_and_purchased_pair(self):
+        m=self.mod
+        def step(i,received,pair=None,restricted=False):
+            action=types.SimpleNamespace(isMultiAction=lambda:pair is not None,isPurchased=lambda:bool(pair),
+                getPurchasedModification=lambda:types.SimpleNamespace(getTechName=lambda:pair))
+            return types.SimpleNamespace(stepID=i,isRestricted=lambda:restricted,isReceived=lambda:received,action=action)
+        model=types.SimpleNamespace(isDefined=lambda:True,isExists=lambda:True,
+            iterUnorderedSteps=lambda:[step(1,True),step(2,True,'scout_option'),step(3,False),step(4,True,restricted=True)],
+            isActive=lambda veh:True,isRoleSlotActive=lambda veh:False)
+        veh=types.SimpleNamespace(postProgression=model)
+        self.assertEqual(m.field_modification_state(veh),{'unlocked_steps':[1,2],'choices':{'2':'scout_option'},'active':True,'role_slot_active':False})
+        model.iterUnorderedSteps=lambda:[step(1,False)]
+        self.assertEqual(m.field_modification_state(veh)['unlocked_steps'],[])
+        model.iterUnorderedSteps=lambda:[step(1,True),step(1,True)]
+        probe=m.Probe()
+        self.assertIsNone(probe.get('field_modification_status',lambda:m.field_modification_state(veh)))
+        self.assertTrue(probe.errors)
+        model.isDefined=lambda:False
+        self.assertIsNone(m.field_modification_state(veh))
+
     def test_watched_stock_reads_native_synced_count(self):
         m=self.mod
         item=types.SimpleNamespace(intCD=17,userName="Shell",itemTypeName="shell",itemTypeID=5,inventoryCount=999,

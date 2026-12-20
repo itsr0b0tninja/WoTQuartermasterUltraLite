@@ -146,6 +146,25 @@ def validate_vehicle(row):
     for field in ("elite","premium","collector","rental"):
         need(row.get(field) is None or type(row[field]) is bool,"Invalid vehicle flag")
     validate_research_quotes(row)
+    # Optional native slot/field evidence must not be interpreted as paid or
+    # unlocked state unless structurally sound; unknown remains explicit.
+    slots=row.get("equipment_slots")
+    if slots is not None:
+        need(isinstance(slots,list) and len(slots)<=32,"Invalid equipment slots")
+        need(all(isinstance(x,dict) and uint(x.get("index"),0,31) and x.get("index")==i and
+                 (x.get("dynamic") is None or type(x["dynamic"]) is bool) and
+                 (x.get("slot") is None or isinstance(x["slot"],dict) and
+                  (x["slot"].get("categories") is None or isinstance(x["slot"]["categories"],list) and
+                   len(x["slot"]["categories"])<=8 and all(text_ok(c,32) for c in x["slot"]["categories"])))
+                 for i,x in enumerate(slots)),"Invalid equipment slot evidence")
+    f=row.get("field_modification_status")
+    if f is not None:
+        need(isinstance(f,dict) and isinstance(f.get("unlocked_steps"),list) and len(f["unlocked_steps"])<=128 and
+             all(uint(i,1,65535) for i in f["unlocked_steps"]) and len(set(f["unlocked_steps"]))==len(f["unlocked_steps"]) and
+             isinstance(f.get("choices"),dict) and len(f["choices"])<=128 and
+             all(k not in f or type(f[k]) is bool for k in ("active","role_slot_active")) and
+             all(isinstance(k,str) and k.isdecimal() and len(k)<=5 and int(k) in f["unlocked_steps"] and text_ok(v,128) for k,v in f["choices"].items()),
+             "Invalid field modification evidence")
     removals=row.get("equipment_removals")
     if removals is not None:
         need(isinstance(removals,list) and len(removals)<=32,"Invalid removal quotes")

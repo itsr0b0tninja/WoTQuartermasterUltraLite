@@ -3,7 +3,7 @@ Same matchup tiers, percentile, neutral missing-data coverage, exact attribute
 extraction and single coherent peer per vehicle. No account data participates.
 """
 from __future__ import annotations
-import math, statistics, json, hashlib
+import math, statistics, json, hashlib, threading
 from collections import defaultdict
 from bisect import bisect_left,bisect_right
 from .playstyles import CATEGORIES, DEFAULT_PROFILES, Profiles, digest
@@ -12,8 +12,8 @@ from .database import encode, decode
 
 MATCHMAKING={1:(1,2),2:(1,3),3:(2,4),4:(3,6),5:(4,7),6:(4,8),7:(5,9),8:(6,10),9:(7,11),10:(8,11),11:(9,11)}
 MIN_COVERAGE=75
-FORMULA_VERSION=1
-CANDIDATE_VERSION=1
+FORMULA_VERSION=2
+CANDIDATE_VERSION=2
 MODES=("Fully Configured","Upgraded")
 def obj(x):return x if isinstance(x,dict) else {}
 def seq(x):return x if isinstance(x,list) else []
@@ -193,23 +193,36 @@ def load_candidates(pack,vehicles):
         if not sig or sig in seen[i] or d.get("status")!="calculated" or not obj(d.get("parameters")) or not obj(d.get("crew_bonuses")) or any(number(x)!=0 for x in obj(d.get("crew_bonuses")).values()):continue
         seen[i].add(sig)
         a,case=attributes(d,stuns)
+        p=obj(d.get("parameters"));g=obj(obj(d.get("gun")).get("values"));clip=seq(g.get("clip"));burst=seq(g.get("burst"))
+        shots=seq(d.get("shots"));sh=obj(shots[0]) if shots else {}
+        # Keep actual captured cycle and mass to convert absolute field bonuses.
+        # Special gun mechanisms are not ordinary reload cycles.
+        special=bool(g.get("autoReload") or any(p.get(k) for k in ("temperatureAvgDamagePerMinute","autoShootClipFireRate","chargeTime","twinGunSwitchFireModeTime")) or (len(burst)>=2 and burst[0]!=1))
+        reload=one(p.get("reloadTimeSecs")) if clip==[1,0.0] or (len(clip)==2 and clip[0]==1) else None
+        if len(clip)==2 and type(clip[0]) is int and clip[0]>1 and not special and a["dpm"] and a["alpha"]:
+            reload=a["alpha"]*clip[0]*60/a["dpm"]-(clip[0]-1)*clip[1]
+        mechanics={"clip":clip,"special":special,"reload":reload,"weight":one(p.get("vehicleWeight")),
+                   "gravity":sh.get("gravity"),"elevation":at(p.get("pitchLimits"),1)}
         configs[i].append(dict(modules=m,attrs=a,casemate=case,stock=signature(vals.get(defaults.get(i)))==sig,
                                provisional=True,
-                               quality=r["legality"],native_row=r["native_row"]))
+                               quality=r["legality"],native_row=r["native_row"],mechanics=mechanics))
     return dict(configs)
 
 class Suitability:
     """Persistent generation- and profile-keyed caches; one worker per UI.
-    Complete configuration provider belongs to Sections 06–07; no fake bonuses.
+    Configured projection is explicitly provisional unless a verified provider supplies exact results.
     """
     def __init__(self,cache,configured_provider=None):
         self.cache=cache;self.db=cache.db;self.profiles=Profiles(self.db)
         self.configured_provider=configured_provider
         self._model=None
         self._setup_refs={}
+        self._model_lock=threading.RLock();self._configured_lock=threading.RLock()
     def generation(self):return self.cache.identity()
     def available(self,mode):return mode=="Upgraded" or mode=="Fully Configured" and self.configured_provider is not None
     def model(self):
+        with self._model_lock:return self._model_data()
+    def _model_data(self):
         generation=self.generation();identity=encode([generation,CANDIDATE_VERSION])
         if self._model and self._model[0]==identity:return self._model[1:]
         with self.db.transaction(write=False) as conn:
@@ -229,7 +242,11 @@ class Suitability:
         self._model=(identity,vehicles,configs)
         return vehicles,configs
     def all_scores(self,profile_id,mode):
-        if not self.available(mode):raise ValueError("Fully Configured needs the complete configuration and crew engines (Sections 06–07). Choose Upgraded for module previews.")
+        if mode=="Fully Configured":
+            with self._configured_lock:return self._all_scores(profile_id,mode)
+        return self._all_scores(profile_id,mode)
+    def _all_scores(self,profile_id,mode):
+        if not self.available(mode):raise ValueError("Fully Configured reference projection is unavailable. Choose Upgraded for module previews.")
         p=self.profiles.get(profile_id);generation=self.generation()
         provider_key=self.configured_provider.version if mode=="Fully Configured" else None
         identity=encode([generation,CANDIDATE_VERSION,FORMULA_VERSION,digest(p),provider_key])
@@ -243,7 +260,9 @@ class Suitability:
             # representative seed per vehicle in that same calculation mode.
             configs=self.configured_provider.candidates(vehicles,configs,p)
             if not isinstance(configs,dict) or any(not isinstance(c.get("configuration"),dict) or
-                    c.get("quality")!="verified_full_configuration" or c.get("provisional") is not False
+                    not (c.get("quality")=="verified_full_configuration" and c.get("provisional") is False or
+                         c.get("quality")=="reference_configured_projection" and c.get("provisional") is True and
+                         c["configuration"].get("limitations") and c["configuration"].get("crew") is not None)
                     for options in configs.values() for c in options):
                 raise ValueError("Unverified Fully Configured candidate")
         result=rank(vehicles,configs,p)
@@ -276,7 +295,7 @@ class Suitability:
         for candidate in configs.get(tank_id,[]):
             potential=score(v,candidate,ref,p)
             if potential and potential["coverage"]>=MIN_COVERAGE:
-                results.append({**potential,"attrs":candidate["attrs"],"stock":candidate["stock"],"native_row":candidate.get("native_row"),"casemate":candidate["casemate"]})
+                results.append({**potential,"attrs":candidate["attrs"],"stock":candidate["stock"],"native_row":candidate.get("native_row"),"casemate":candidate["casemate"],"mechanics":candidate.get("mechanics",{})})
         return sorted(results,key=lambda r:(-r["score"],-r["coverage"],signature(r["modules"]) or ()))
 
     def setup_projector(self,tank_id,profile_id):
@@ -293,7 +312,7 @@ class Suitability:
         if not tiers or any(type(t) is not int or not 1<=t<=11 for t in tiers):raise ValueError("Select at least one tier")
         return [r for r in self.all_scores(profile_id,mode) if r["researchable"] and r["tier"] in tiers and (nation in (None,"all") or r["nation"]==nation)][:5]
     def optimal(self,tank_id,mode):
-        if not self.available(mode):raise ValueError("Fully Configured needs Sections 06–07. Choose Upgraded.")
+        if not self.available(mode):raise ValueError("Fully Configured reference projection is unavailable. Choose Upgraded.")
         vehicles,_=self.model();v=vehicles.get(tank_id)
         if v is None:raise ValueError("Unknown tank")
         options=[]
