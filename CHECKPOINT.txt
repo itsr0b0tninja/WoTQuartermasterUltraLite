@@ -1,0 +1,43 @@
+WoTQuartermasterUltraLite — DEVELOPMENT CHECKPOINT
+2026-12-20 | Target: one complete v1.0.0 | Section 01 complete
+Authoritative specification:
+https://docs.google.com/document/d/13YTRweRlebJRRYJIUTucewc9Hlsq16B38qapY0ZvISI/edit
+Source commit: b32c6e5c6f1264aa20c3a4f461c83ee77508739c
+
+COMPLETED 01
+- Python 3.12/PySide6 6.8.3 portable foundation; independent local folder and lock.
+- Emerald/dark-grey compact, resizable five-tab shell; Progress default.
+- Account/connection header, honest unavailable states and disabled service actions.
+- Calculator methods, tier VI–XI defaults, role/sub-role and setup controls.
+- Search-first, case-insensitive substring dropdown with stable option IDs.
+- Validated shared spending, wallet, Free XP, gold and crew settings; wallet/all resets.
+- Atomic INI preference persistence, geometry, dynamic read-only Rules and bounded diagnostics.
+- Reused Lite's palette/panel, atomic settings, portable path and logging patterns.
+- No changes to Full, Lite or shared DB; no packages or releases.
+
+TESTS
+PASS: QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v (8 tests)
+PASS: python -m compileall -q src tests
+PASS: QT_QPA_PLATFORM=offscreen python -m src.main --root <temporary-folder> --smoke-test
+PASS: offscreen compact 680x460 navigation/layout; no horizontal overflow observed in initial layout inspection.
+Linux source tests only; Windows execution/packaging and real-game acceptance deferred.
+
+KNOWN / DEFERRED
+Account data, account switching, SQLite, catalogue, connector, score profiles,
+recommendation engines, actual sync and target confirmation are not implemented.
+Section 01 stores shared preferences in a temporary independent INI; migrate
+preferences into the shared local app DB in Section 02, retain window geometry.
+Settings spin boxes use nonnegative 32-bit Qt integer range; no game cap implied.
+Run entry point from repository root: python -m src.main (install requirements.txt).
+No public version/release or Windows EXE has been generated.
+
+NEXT — SECTION 02 (requires explicit authorisation)
+1. Read current Living Project Specification and this checkpoint; inspect current source.
+2. Inspect Lite src/core/accounts.py and existing local persistence patterns read-only.
+3. Implement local SQLite schema, shared preferences and migration, isolated
+   account identity/profile state, active target/route persistence and offline selection.
+4. Integrate header and account selection without adding an Account tab; clearly label cache.
+5. Test persistence, identity separation, switching, rollback and migration; commit and update this checkpoint.
+Do not begin Section 03 until authorised. Final Windows executable and connector
+build through GitHub Actions only after all source sections are integrated; publish
+only with separate explicit approval.
