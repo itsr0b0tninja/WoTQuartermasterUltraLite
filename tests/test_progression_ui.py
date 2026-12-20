@@ -31,7 +31,7 @@ class ProgressionUI(unittest.TestCase):
                 accounts.apply_report(report(B,101,"Beta"));w.render_account();w.finish_route()
                 self.assertIsNone(accounts.view()["progression"])
                 self.assertNotIn("Target A",w.objective.text())
-                accounts.apply_report(report(A,102,"Alpha"));w.render_account()
+                accounts.apply_report(report(A,102,"Alpha"),sections={"sync_quality":{"game_version":"2.4.2.2"}});w.render_account()
                 w.route_future.result(timeout=5);w.finish_route()
                 self.assertIn("123 XP",w.objective.text())
                 p=accounts.view()["progression"]
@@ -44,6 +44,43 @@ class ProgressionUI(unittest.TestCase):
                 path=Path(p["target"]["route_meta"]["checklist_path"])
                 self.assertTrue(path.exists());self.assertIn("Improve gun",path.read_text())
                 self.assertIn("Target prepared",w.objective.text());self.assertEqual(p["route"],[])
+            finally:
+                w.close()
+                for h in list(log.handlers):log.removeHandler(h);h.close()
+
+    def test_advice_worker_is_fenced_and_resolved_changes_removed(self):
+        with tempfile.TemporaryDirectory() as root:
+            db=Database(root);log=setup_logging(root);accounts=Accounts(db,log)
+            def sync(account,stamp):
+                accounts.apply_report(report(account,stamp,"Pilot"),sections={"sync_quality":{"game_version":"2.4.2.2"}})
+            sync(A,100)
+            target={"tank_id":17,"name":"Target A","subrole":"Passive Scout","status":"active"}
+            step={"tank_id":17,"kind":"research","description":"Research target","credit_cost":0,"cost":{},"wallet_buffer":500000}
+            accounts.save_progression(A,target,[step],[])
+            w=Window(Settings(root,db),log,accounts)
+            try:
+                w.reference_cache=SimpleNamespace(identity=lambda:"fixture",reference=SimpleNamespace(active={"game_version":"2.4.2.2"}))
+                w.route_service=SimpleNamespace()
+                result={"status":"live","tank_id":17,"recommendations":[{"key":"perk:1","text":"Select Recon"}],"item_ids":[18],"crew_ids":[1]}
+                w.advice_service=SimpleNamespace(calculate=lambda *args:result)
+                w.route_token=w.route_identity(accounts.view())
+                w.request_advice(accounts.view());w.advice_future.result(timeout=5)
+                sync(B,101);w.render_account();w.finish_advice()
+                self.assertIsNone(accounts.view()["progression"]);self.assertNotIn("Select Recon",w.recommendations.text())
+                sync(A,102)
+                w.route_token=w.route_identity(accounts.view());w.render_account()
+                w.advice_future.result(timeout=5);w.finish_advice()
+                self.assertIn("Select Recon",w.recommendations.text())
+                self.assertEqual(accounts.view()["progression"]["recommendations"],result["recommendations"])
+                self.assertEqual(w.advice_watch,[18])
+                w.advice_service=SimpleNamespace(calculate=lambda *args:{**result,"recommendations":[]})
+                w.advice_token=None;w.request_advice(accounts.view())
+                w.advice_future.result(timeout=5);w.finish_advice()
+                self.assertEqual(w.recommendations.text(),"No changes required.")
+                self.assertEqual(accounts.view()["progression"]["recommendations"],[])
+                self.assertEqual(accounts.view()["progression"]["route"],[step])
+                accounts.disconnect();w.route_token=w.route_identity(accounts.view());w.render_account()
+                self.assertIn("Cached advice",w.recommendations.text())
             finally:
                 w.close()
                 for h in list(log.handlers):log.removeHandler(h);h.close()

@@ -227,6 +227,7 @@ class Accounts:
             require(row is not None and decode(row[0])==expected_target and decode(row[1])==expected_route,"Active progression changed")
             target=dict(expected_target)
             target["status"]=result["status"]
+            if type(result.get("current_tank_id")) is int:target["current_tank_id"]=result["current_tank_id"]
             target["route_meta"]={k:v for k,v in result.items() if k!="steps"}
             source=next((r["crew_source_tank_id"] for r in result["steps"] if type(r.get("crew_source_tank_id")) is int and r["crew_source_tank_id"]!=target["tank_id"]),None)
             if source:target["crew_source"]=source
@@ -235,6 +236,18 @@ class Accounts:
                 if source:target["crew_source"]=source
             conn.execute("UPDATE progression SET target=?,route=? WHERE account_key=?",(bounded_json(target),bounded_json(result["steps"]),expected_key))
         return target
+
+    def save_recommendations(self, expected_key, expected_target, expected_route, recommendations):
+        """Persist current advice only, never a historical event list."""
+        require(isinstance(recommendations,list),"Invalid recommendations")
+        with self.db.transaction() as conn:
+            require(active_key(conn)==expected_key,"Active account changed")
+            row=conn.execute("SELECT target,route,recommendations FROM progression WHERE account_key=?",(expected_key,)).fetchone()
+            require(row is not None and decode(row[0])==expected_target and decode(row[1])==expected_route,"Active progression changed")
+            if decode(row[2])==recommendations:return False
+            conn.execute("UPDATE progression SET recommendations=? WHERE account_key=?",(bounded_json(recommendations),expected_key))
+        self.log.info("PROGRESS_RECOMMENDATIONS_CHANGED count=%s",len(recommendations))
+        return True
 
     def save_crew_binding(self, expected_key, expected_target, binding):
         """Identity/target fenced update; preserve route and recommendations."""

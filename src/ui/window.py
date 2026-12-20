@@ -13,7 +13,8 @@ from ..core.foundation import (DEFAULTS, MAX_NUMBER, POLICIES, ROLES, VERSION,
 from ..core.playstyles import Profiles, DEFAULT_PROFILES, LABELS, key, digest
 from ..core.suitability import Suitability
 from ..core.configuration import SetupService
-from ..core.progression import ProgressionService,write_checklist
+from ..core.progression import ProgressionService,RouteEvidence,write_checklist
+from ..core.progress import ProgressAdvice, current_tank, latest_objective, objective_text, brief_step
 from ..core.affordability import AccountEvidence
 from .widgets import STYLE, SearchDropdown, label, panel, scroll_page
 
@@ -45,14 +46,17 @@ class Window(QMainWindow):
         self.setup_epoch = 0
         self.setup_watch = []
         self.setup_crew_watch=[];self.progress_crew_watch=[];self.crew_roster_watch=False;self.setup_roster_watch=False
-        self.progress_crew_token=None;self.progress_crew_plan=None
+        self.progress_crew_token=None;self.progress_crew_plan=None;self.perk_advice=[]
+        self.advice_service=None;self.advice_future=None;self.advice_token=None;self.advice_job=None
+        self.advice_watch=[];self.advice_tank=None;self.advice_result=None
+        self.advice_timer=QTimer(self);self.advice_timer.setInterval(100);self.advice_timer.timeout.connect(self.finish_advice)
         self.setup_last = None
         self.setup_timer = QTimer(self)
         self.setup_timer.setInterval(100)
         self.setup_timer.timeout.connect(self.finish_setup)
         self.profile_store = Profiles(settings.db)
         self.score_executor = ThreadPoolExecutor(max_workers=1)
-        self.route_service=None;self.route_future=None;self.route_token=None;self.route_job=None;self.route_epoch=0
+        self.route_service=None;self.route_future=None;self.route_token=None;self.route_job=None;self.route_epoch=0;self.route_failed_token=None
         self.route_timer=QTimer(self);self.route_timer.setInterval(100);self.route_timer.timeout.connect(self.finish_route)
         self.score_future = None
         self.score_epoch = 0
@@ -135,10 +139,11 @@ class Window(QMainWindow):
         progression=state.get("progression") or {}
         target=progression.get("target") or {}
         route=progression.get("route") or []
-        # Section 08 supplies the first outstanding step in the persisted route.
+        if target.get("status")=="completed":target={}
+        # Current objective, actual progression tank and actionable advice first.
         step=route[0] if isinstance(route,list) and route and isinstance(route[0],dict) else {}
-        ids=list(dict.fromkeys(x for x in [step.get("tank_id"),step.get("crew_source_tank_id"),target.get("tank_id"),self.setup_tank.current_data(),step.get("removal_tank_id")]+[r.get("tank_id") for r in route]+[r.get("removal_tank_id") for r in route] if type(x) is int and 0<x<=0xffffffff))[:8]
-        crew=list(dict.fromkeys([r["crew_id"] for r in route if type(r.get("crew_id")) is int]+self.progress_crew_watch+self.setup_crew_watch))[:32]
+        ids=list(dict.fromkeys(x for x in [step.get("tank_id"),step.get("crew_source_tank_id"),self.advice_tank,target.get("current_tank_id"),target.get("tank_id"),self.setup_tank.current_data(),step.get("removal_tank_id")]+[r.get("tank_id") for r in route]+[r.get("removal_tank_id") for r in route] if type(x) is int and 0<x<=0xffffffff))[:8]
+        crew=list(dict.fromkeys(([step["crew_id"]] if type(step.get("crew_id")) is int else [])+self.progress_crew_watch+self.setup_crew_watch+[r["crew_id"] for r in route if type(r.get("crew_id")) is int]))[:32]
         # Roster changes are detected on the priority cadence; request newly
         # observed IDs as well as named recommendations, bounded to 32.
         if self.crew_roster_watch or self.setup_roster_watch:
@@ -146,7 +151,7 @@ class Window(QMainWindow):
             pr=e.section("priority_crew") or {};general=e.section("crew") or {}
             known=set((general.get("members") or {}))
             crew=list(dict.fromkeys(crew+[i for i in pr.get("roster_ids") or [] if str(i) not in known]))[:32]
-        c.set_priority(tank_ids=ids,crew_ids=crew,item_ids=list(dict.fromkeys([r["item_id"] for r in route if type(r.get("item_id")) is int]+self.setup_watch))[:64],watch_roster=self.crew_roster_watch or self.setup_roster_watch)
+        c.set_priority(tank_ids=ids,crew_ids=crew,item_ids=list(dict.fromkeys(([step["item_id"]] if type(step.get("item_id")) is int else [])+self.advice_watch+self.setup_watch+[r["item_id"] for r in route if type(r.get("item_id")) is int]))[:64],watch_roster=self.crew_roster_watch or self.setup_roster_watch)
 
     def render_connector(self):
         c=self.connector
@@ -217,6 +222,7 @@ class Window(QMainWindow):
                 self.rendered_account_key=None
                 self.invalidate_calculation()
                 self.invalidate_setup()
+                self.invalidate_advice()
             self.statusBar().showMessage(self.settings.warning or "No saved account • live sync not available")
             self.account_header.setText("Account: unavailable\nRegion: —")
             self.connection_header.setText("Offline\nLast sync: never")
@@ -228,6 +234,7 @@ class Window(QMainWindow):
             self.invalidate_calculation()
             self.invalidate_setup()
             self.setup_tank.set_current_data(None)
+            self.invalidate_advice()
         self.account_header.setText(f"{state['username'] or 'Unknown username'}\nRegion: {state['region'].upper()}")
         stamp = datetime.fromtimestamp(state["last_sync"], timezone.utc).strftime("%d %b %Y %H:%M UTC")
         self.connection_header.setText(("Connected" if state["live"] else "Offline • cached data") + "\nLast sync: " + stamp)
@@ -246,27 +253,36 @@ class Window(QMainWindow):
             title = name if isinstance(name, str) and name.strip() else "Saved target"
             self.target_tank.setText("Target tank: " + title)
             self.render_route(state)
-            self.recommendations.setText("Saved advice retained; recommendation engine unavailable.")
         self.refresh_progress_crew(state)
+        if progression:self.render_advice(self.accounts.view())
         self.refresh_setup_evidence(state)
-        self.request_route(self.accounts.view())
+        state=self.accounts.view()
+        self.request_route(state)
+        self.request_advice(state)
+        self.refresh_connector_priority()
 
     def route_identity(self,state):
         if not state or not state.get("progression") or not self.route_service:return None
         t=state["progression"]["target"]
         if t.get("status")=="completed":return None
         e=AccountEvidence(state,self.reference_cache.reference.active["game_version"])
-        return (self.route_epoch,self.reference_cache.identity(),state["account_key"],{k:v for k,v in t.items() if k not in ("status","route_meta")},dict(self.settings.values),e.live,e.resources(),tuple(e.section(k) for k in ("research","ownership","combat_xp","garage","configuration","priority_configuration","depot","priority_prices","crew","priority_crew","barracks","other_resources")))
+        domains=("research","ownership","combat_xp","configuration","priority_configuration","depot","priority_prices","crew","priority_crew","barracks","other_resources")
+        quality=e.quality.get("sections") or {}
+        return (self.route_epoch,self.reference_cache.identity(),state["account_key"],{k:v for k,v in t.items() if k not in ("status","route_meta")},dict(self.settings.values),e.live,e.resources(),
+                tuple((e.section(k),(quality.get(k) or {}).get("status")) for k in domains))
 
     def request_route(self,state):
         try:token=self.route_identity(state)
         except (ValueError,OSError,sqlite3.Error):return
         if token is None or token==self.route_token or self.route_future is not None:return
-        self.route_token=token
+        self.route_token=token;self.route_failed_token=None
         self.route_job=(token,state)
         self.route_future=self.score_executor.submit(self.route_service.calculate,state,dict(self.settings.values))
         self.route_timer.start()
+        self.show_rechecking_advice()
         if not state["progression"]["route"]:self.objective.setText("Calculating research path…")
+        elif "Recalculating route" not in self.objective.text():
+            self.objective.setText(self.objective.text()+"\nRecalculating route…")
 
     def finish_route(self):
         if self.route_future is None or not self.route_future.done():return
@@ -276,46 +292,139 @@ class Window(QMainWindow):
             result=future.result();state=self.accounts.view()
             if self.route_identity(state)!=token or state["progression"]["target"]!=old["progression"]["target"] or state["progression"]["route"]!=old["progression"]["route"]:
                 self.route_token=None;self.request_route(state);return
+            e=RouteEvidence(state,self.reference_cache.reference.active["game_version"])
+            if result["status"]=="completed" and not e.live:
+                # Cached data can preview a route but cannot establish a newly
+                # completed target; actual completion requires fresh evidence.
+                result={"status":"awaiting_sync","steps":old["progression"]["route"],
+                        "notes":["Reconnect to verify target preparation and completion."],
+                        "checklist":[],"quality":"cached completion not verified",
+                        "remaining_xp":None,"remaining_credits":None}
+            old_step=(old["progression"]["route"] or [{}])[0]
+            new_state={**state,"progression":{"target":state["progression"]["target"],"route":result["steps"]}}
+            source=state["progression"]["target"]["tank_id"] if result["status"]=="completed" else current_tank(new_state,e)
+            if source is not None:result["current_tank_id"]=source
             if result["status"]=="completed":
                 path=write_checklist(self.settings.root,state["account_key"],state["progression"]["target"],result["checklist"])
                 result["checklist_path"]=str(path)
             prior=old["progression"]
             self.accounts.save_route(state["account_key"],prior["target"],prior["route"],result)
+            new_step=(result["steps"] or [{}])[0]
+            if (old_step.get("kind"),old_step.get("tank_id"),old_step.get("item_id"),old_step.get("description"))!=(new_step.get("kind"),new_step.get("tank_id"),new_step.get("item_id"),new_step.get("description")):
+                self.logger.info("PROGRESS_OBJECTIVE_CHANGED tank=%s kind=%s item=%s",new_step.get("tank_id"),new_step.get("kind"),new_step.get("item_id"))
+            self.logger.info("ROUTE_RECALCULATED status=%s steps=%s",result["status"],len(result["steps"]))
             self.render_account();self.refresh_connector_priority()
         except (ValueError,OSError,sqlite3.Error,KeyError,TypeError,RuntimeError):
             self.logger.exception("ROUTE_CALCULATION_FAILED")
+            if self.route_identity(self.accounts.view())!=token:
+                self.route_token=None;self.request_route(self.accounts.view());return
+            self.route_failed_token=token
             self.objective.setText("Research path unavailable; waiting for verified evidence or changed settings.")
             self.route_steps.setText("Saved route retained; calculation could not be verified.")
         except Exception:
             self.logger.exception("ROUTE_UNEXPECTED_FAILURE")
+            if self.route_identity(self.accounts.view())!=token:
+                self.route_token=None;self.request_route(self.accounts.view());return
+            self.route_failed_token=token
             self.objective.setText("Research path calculation failed; saved data retained.")
+
+    def invalidate_advice(self):
+        self.advice_token=None;self.advice_result=None;self.advice_watch=[];self.advice_tank=None
+        self.perk_advice=[];self.progress_crew_token=None;self.progress_crew_plan=None
+
+    def advice_identity(self,state):
+        if not state or not state.get("progression") or not self.advice_service:return None
+        p=state["progression"];t=p["target"]
+        if t.get("status")=="completed":return None
+        token=self.route_identity(state)
+        if token is None or self.route_future is not None or token!=self.route_token or token==self.route_failed_token:return None
+        return (token,p["target"],p["route"],self.perk_advice)
+
+    def request_advice(self,state):
+        if not state or not state.get("progression") or not self.advice_service:return
+        p=state["progression"]
+        if p["target"].get("status")=="completed":
+            self.advice_watch=[];self.advice_tank=None
+            if p["recommendations"]:self.accounts.save_recommendations(state["account_key"],p["target"],p["route"],[])
+            self.recommendations.setText("Progression complete. Remaining improvements are in the TXT checklist.")
+            return
+        token=self.advice_identity(state)
+        if token is None or token==self.advice_token or self.advice_future is not None:return
+        self.advice_token=token;self.advice_job=(token,state)
+        self.advice_future=self.score_executor.submit(self.advice_service.calculate,state,dict(self.settings.values),list(self.perk_advice))
+        self.advice_timer.start()
+
+    def finish_advice(self):
+        if self.advice_future is None or not self.advice_future.done():return
+        future=self.advice_future;token,old=self.advice_job
+        self.advice_future=None;self.advice_timer.stop()
+        try:
+            result=future.result();state=self.accounts.view()
+            if self.advice_identity(state)!=token:
+                self.advice_token=None;self.request_advice(state);return
+            p=state["progression"]
+            self.advice_result=result;self.advice_watch=result["item_ids"];self.advice_tank=result["tank_id"]
+            if result["status"] in ("live","partial"):
+                self.accounts.save_recommendations(state["account_key"],p["target"],p["route"],result["recommendations"])
+            self.render_advice(self.accounts.view());self.refresh_connector_priority()
+        except Exception:
+            self.logger.exception("PROGRESS_ADVICE_FAILED")
+            if self.advice_identity(self.accounts.view())!=token:
+                self.advice_token=None;self.request_advice(self.accounts.view());return
+            self.recommendations.setText("Setup changes unavailable; waiting for verified observations.")
+
+    def show_rechecking_advice(self):
+        # Crew selection is independent of the immediate resource objective.
+        # Display freshly verified named perk changes even during path refresh;
+        # do not display stale spending proposals.
+        self.recommendations.setText("\n".join([a["text"] for a in self.perk_advice]+["Rechecking setup changes against the current route…"]))
+
+    def render_advice(self,state):
+        p=state.get("progression") or {};t=p.get("target") or {}
+        if t.get("status")=="completed":
+            self.recommendations.setText("Progression complete. Remaining improvements are in the TXT checklist.");return
+        if not self.advice_service:
+            self.recommendations.setText("Waiting for reference data.");return
+        e=AccountEvidence(state,self.reference_cache.reference.active["game_version"])
+        if not e.live:
+            # Persisted advice is deliberately marked cached and cannot become
+            # an instruction to spend or select a perk without fresh evidence.
+            prior=[a.get("text","") for a in p.get("recommendations",[]) if a.get("text")]
+            self.recommendations.setText("Cached advice — reconnect to verify."+("\n"+"\n".join(prior) if prior else ""));return
+        identity=self.advice_identity(state)
+        if self.route_failed_token is not None and self.route_failed_token==self.route_identity(state):
+            self.recommendations.setText("Route could not be verified; waiting for new evidence before spending.");return
+        if identity is None or identity!=self.advice_token or self.advice_future is not None or not self.advice_result:
+            self.show_rechecking_advice();return
+        result=self.advice_result;lines=[a["text"] for a in result["recommendations"]]
+        if result["status"]!="live":lines.append("Configuration or current route evidence unavailable; waiting for sync.")
+        self.recommendations.setText("\n".join(lines) or "No changes required.")
 
     def render_route(self,state):
         p=state["progression"];t=p["target"];rows=p["route"];meta=t.get("route_meta") or {}
         def number(v):return f"{v:,}" if type(v) is int else "unknown"
-        def line(r):
-            cost=r.get("credit_cost");xp=r.get("remaining_xp")
-            bits=[r.get("description","Verify step")]
-            if r.get("kind")=="research":bits.append(number(xp)+" XP remaining")
-            elif cost:bits.append(number(cost)+" credits")
-            if r.get("conditional"):bits.append("verify in game")
-            if r.get("forecast"):bits.append("forecast; recalculate on acquisition")
-            for currency,amount in (r.get("cost") or {}).items():
-                if currency!="credits" and amount:bits.append(number(amount)+" "+("bonds" if currency=="crystal" else currency))
-            return " — ".join(bits)
         if t.get("status")=="completed":
+            self.progress_tank.setText("Current progression tank: "+t.get("name","Target"))
             self.objective.setText("Target prepared; remaining improvements saved to TXT.")
             self.route_steps.setText("Target completed. "+meta.get("checklist_path",""))
             self.next_objectives.setText("Select a new target when ready.")
         elif rows:
-            r=rows[0];self.progress_tank.setText("Current route tank: "+r.get("tank_name","Unknown"))
-            self.objective.setText(line(r)+("\nWallet reserve: "+number(r.get("wallet_buffer"))+" credits" if r.get("wallet_buffer") is not None else ""))
-            self.next_objectives.setText("\n".join(line(x) for x in rows[1:3]) or "No further confirmed steps.")
+            r=rows[0]
+            tid=None;live=False
+            if self.reference_cache and hasattr(self.reference_cache,"reference"):
+                e=RouteEvidence(state,self.reference_cache.reference.active["game_version"])
+                tid=current_tank(state,e);live=e.live
+                r=latest_objective(r,e,self.settings.values)
+            tank=next((v for v in self.reference_vehicles if v["id"]==tid),None)
+            name=tank["name"] if tank else r.get("tank_name","Unknown") if tid==r.get("tank_id") else None
+            self.progress_tank.setText("Current progression tank: "+(name or "not yet verified"))
+            self.objective.setText(objective_text(r,cached=not live))
+            self.next_objectives.setText("\n".join(brief_step(x) for x in rows[1:3]) or "No further confirmed steps.")
             grouped=[];last=None
-            for r in rows:
+            for index,r in enumerate(rows):
                 group=(r.get("tank_name","Unknown"),r.get("subrole"))
                 if group!=last:grouped.append("\n"+group[0]+(" • "+group[1] if group[1] else ""));last=group
-                grouped.append("  • "+line(r))
+                grouped.append(("▶ Current: " if index==0 else "  • ")+brief_step(r))
             grouped+=meta.get("notes",[])
             if meta.get("limited"):grouped.append("Bounded search: additional alternatives may exist.")
             self.route_steps.setText("\n".join(grouped))
@@ -328,6 +437,8 @@ class Window(QMainWindow):
         self.setup_service = SetupService(cache,self.scorer) if self.scorer else None
         self.route_service=ProgressionService(cache,self.scorer,self.setup_service) if self.scorer else None
         self.route_token=None;self.route_epoch+=1
+        self.advice_service=ProgressAdvice(self.route_service) if self.route_service else None
+        self.invalidate_advice()
         self.invalidate_setup()
         self.invalidate_calculation()
         if cache is None:
@@ -356,7 +467,7 @@ class Window(QMainWindow):
         self.refresh_setup_tanks()
         self.update_calculator_controls()
         if self.accounts:
-            self.refresh_progress_crew(self.accounts.view());self.request_route(self.accounts.view())
+            self.render_account()
 
     @staticmethod
     def tank_options(vehicles):
@@ -421,7 +532,7 @@ class Window(QMainWindow):
         self.next_objectives = label("No objectives available.", "muted")
         body.addWidget(self.next_objectives)
         layout.addWidget(box)
-        box, body = panel("Setup recommendations")
+        box, body = panel("Changes needing attention")
         self.recommendations = label("Account and configuration data unavailable.", "muted")
         body.addWidget(self.recommendations)
         layout.addWidget(box)
@@ -603,6 +714,8 @@ class Window(QMainWindow):
                     "mode":self.preview_mode,"reference_generation":self.preview_generation,
                     "profile_digest":digest(self.profile_store.get(key(row["subrole"]))),"status":"pending_route"}
             self.accounts.save_progression(account,target,[],[])
+            self.invalidate_advice()
+            self.route_epoch+=1
             self.render_account()
             self.refresh_connector_priority()
             self.statusBar().showMessage("Target saved; route generation pending.")
@@ -740,16 +853,18 @@ class Window(QMainWindow):
         return lines
 
     def refresh_progress_crew(self,state):
-        if not state or not self.setup_service or not hasattr(self.setup_service,"crew") or not state.get("progression"):
-            self.progress_crew_watch=[];self.crew_roster_watch=False;self.progress_crew_token=None;self.progress_crew_plan=None
+        if not state or not self.setup_service or not hasattr(self.setup_service,"crew") or not state.get("progression") or state["progression"]["target"].get("status")=="completed":
+            self.progress_crew_watch=[];self.crew_roster_watch=False;self.progress_crew_token=None;self.progress_crew_plan=None;self.perk_advice=[]
             return
         progress=state["progression"];t=progress["target"];tid=t.get("tank_id");sub=t.get("subrole")
         if not tid or not sub:return
         route=progress.get("route") or []
         source=next((x.get("crew_source_tank_id",x.get("tank_id")) for x in route if isinstance(x,dict) and type(x.get("crew_source_tank_id",x.get("tank_id"))) is int and x.get("crew_source_tank_id",x.get("tank_id"))!=tid),t.get("crew_source") or tid)
         try:
-            e=AccountEvidence(state,self.reference_cache.reference.active["game_version"])
-            token=(state["account_key"],tid,sub,t.get("crew_binding"),source,self.settings.values["crew_movement"],e.live,e.vehicle(source),e.vehicle(tid),e.section("priority_crew"),e.section("crew"),e.section("barracks"),e.section("other_resources"))
+            e=RouteEvidence(state,self.reference_cache.reference.active["game_version"])
+            current=current_tank(state,e)
+            if e.owns(source) is not True and current is not None:source=current
+            token=(self.route_epoch,state["account_key"],tid,sub,t.get("crew_binding"),source,self.settings.values["crew_movement"],e.live,e.vehicle(source),e.vehicle(tid),e.section("priority_crew"),e.section("crew"),e.section("barracks"),e.section("other_resources"))
             if token!=self.progress_crew_token:
                 plan=self.setup_service.crew.plan(source,sub,state,self.settings.values,target=tid,target_subrole=sub,designated=t.get("crew_binding"),progression=True)
                 self.progress_crew_token=token;self.progress_crew_plan=plan
@@ -758,13 +873,23 @@ class Window(QMainWindow):
             plan=self.progress_crew_plan
             if not plan:return
             self.progress_crew_watch=plan.get("watch_ids",[]);self.crew_roster_watch=plan.get("watch_roster",False)
-            advice=plan.get("advice",[])
-            # Future transfers are route planning, not immediate instructions.
-            current=[a["text"] for a in advice if a["kind"]=="perk"]
-            self.recommendations.setText(("Cached crew plan — sync to verify selectable perks." if not e.live else "\n".join(current) if current else "No verified selectable crew perks requiring attention."))
+            # Named selectable perks only. For transient crew, use the current
+            # tank's own role; target-bound members keep their target plan.
+            actual=e.vehicle(current) or {}
+            mounted={c.get("crew_id") for c in actual.get("crew_slots") or [] if isinstance(c,dict)}
+            target_members={a.get("member_id") for a in plan.get("members",[]) if a.get("member_id")}
+            source_members={c.get("crew_id") for c in (e.vehicle(source) or {}).get("crew_slots") or [] if isinstance(c,dict)}
+            advice=[a for a in plan.get("advice",[]) if a["kind"]=="perk" and a.get("crew_id") in mounted|source_members]
+            if current is not None and current!=tid:
+                role=next((r.get("subrole") for r in route if r.get("tank_id")==current and r.get("subrole")),None)
+                if role and mounted-target_members:
+                    local=self.setup_service.crew.plan(current,role,state,self.settings.values)
+                    advice.extend(a for a in local.get("advice",[]) if a["kind"]=="perk" and a.get("crew_id") in mounted-target_members)
+                    self.progress_crew_watch=list(dict.fromkeys(self.progress_crew_watch+local.get("watch_ids",[])))
+            self.perk_advice=advice if e.live else []
             self.route_crew.setText("\n".join(self.crew_lines(plan,True)))
         except (ValueError,KeyError,TypeError,OSError,sqlite3.Error):
-            self.progress_crew_watch=[];self.crew_roster_watch=False;self.progress_crew_token=None
+            self.progress_crew_watch=[];self.crew_roster_watch=False;self.progress_crew_token=None;self.perk_advice=[]
             self.route_crew.setText("Crew plan unavailable; waiting for verified reference/account data.")
 
     def setup_evidence(self,state):
@@ -1022,5 +1147,6 @@ class Window(QMainWindow):
         self.score_timer.stop()
         self.setup_timer.stop()
         self.route_timer.stop()
+        self.advice_timer.stop()
         self.score_executor.shutdown(wait=False,cancel_futures=True)
         super().closeEvent(event)

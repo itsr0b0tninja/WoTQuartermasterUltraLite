@@ -224,6 +224,7 @@ def validate_domain(name,data,patch,hb):
         for key,row in data.items():
             need(id_string(key) and (row is None or isinstance(row,dict) and row.get("intCD")==int(key)),"Price identity mismatch")
             if row:
+                need(row.get("inventoryCount") is None or uint(row["inventoryCount"]),"Invalid priority inventory count")
                 for field in ("buy","default_buy","personal_discount_price"):
                     price=row.get(field)
                     need(price is None or isinstance(price,dict) and all(v is None or uint(v) for v in price.values()),"Invalid price")

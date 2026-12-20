@@ -127,6 +127,13 @@ class OfficialRouteTests(unittest.TestCase):
             self.assertEqual(sum(x.get('combat_xp',0) for x in r['steps']),203100)
             p=next(x for x in r['steps'] if x['kind']=='purchase_tank')
             self.assertEqual(p['credit_cost'],3529800);self.assertEqual(p['wallet_buffer'],649000)
+            import copy
+            progressed=copy.deepcopy(s)
+            progressed['sections']['research']['data']['unlocked_item_ids'] += [32339,523604,58705]
+            progressed['sections']['combat_xp']['data']['59473']=6900
+            updated=service.calculate(progressed,{**DEFAULTS,'spending':'Minimal'})
+            self.assertFalse(any(x.get('item_id') in (32339,523604,58705) for x in updated['steps'] if x['kind']=='research'))
+            self.assertTrue(any(x.get('item_id')==58961 for x in updated['steps']))
             # Full/Optimal future intermediate route forecasts use actual
             # compatible module and equipment records. No redundant LHMTV purchase.
             for policy in ('Optimal','Full'):
@@ -153,6 +160,30 @@ class OfficialRouteTests(unittest.TestCase):
             add('ownership',{'inventory_ids':[7]})
             add('priority_configuration',{'58961':{'tank_id':58961,'inventory_id':7,'modules':modules,'equipment':[None]*3,'ammunition':[],'consumables':[],'crew_slots':[{'slot':i,'crew_id':100+i} for i in range(len(seats))]}})
             add('crew',{'members':crew});add('priority_crew',{'members':crew,'roster_ids':[100+i for i in range(len(seats))]})
+            from src.core.progress import ProgressAdvice
+            st['progression']['route']=[{'tank_id':58961,'kind':'research','wallet_buffer':650000,'credit_cost':0}]
+            advice=ProgressAdvice(service)
+            first=advice.calculate(st,DEFAULTS)
+            self.assertIn(first['status'],('live','partial'))
+            self.assertTrue(any(a['kind']=='ammunition' for a in first['recommendations']))
+            actual=st['sections']['priority_configuration']['data']['58961']
+            supplies,_=service.supplies(58961,mounted_signature(actual),RouteEvidence(st,m['game_version']),DEFAULTS,None)
+            actual['ammunition']=[{'id':i['id'],'count':i['count']} for i in supplies if i['category']=='ammunition']
+            actual['consumables']=[{'id':i['id']} for i in supplies if i['category']=='consumables']
+            self.assertFalse(advice.calculate(st,DEFAULTS)['recommendations'])
+            # Verified named native perk eligibility, then selection/readback.
+            member=crew['100']
+            member.update(maxSkillsCount=6,newSkillsCount=[1,100],newFreeSkillsCount=0,selectedFreeSkillsCount=0)
+            plan=service.setup.crew.plan(58961,'Passive Scout',st,DEFAULTS,target=58961,progression=True)
+            choices=[a for a in plan['advice'] if a['kind']=='perk' and a['crew_id']==100]
+            self.assertTrue(choices)
+            self.assertTrue(any(a['kind']=='perk' and 'Crew 0' in a['text'] for a in advice.calculate(st,DEFAULTS,choices)['recommendations']))
+            member['skills']=[{'name':choices[0]['perk'],'level':100}]
+            member['newSkillsCount']=[0,0]
+            plan=service.setup.crew.plan(58961,'Passive Scout',st,DEFAULTS,target=58961,progression=True)
+            self.assertFalse(any(a['kind']=='perk' and a['crew_id']==100 for a in plan['advice']))
+            # Restore the original zero-funds completion setup.
+            actual['ammunition']=[];actual['consumables']=[]
             result=service.calculate(st,DEFAULTS)
             self.assertEqual(result['status'],'completed',result)
             self.assertTrue(result['checklist']);self.assertFalse(result['steps'])

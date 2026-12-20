@@ -57,7 +57,7 @@ class AccountEvidence:
             return None
         # At connection, reject samples beyond the intended cadence plus grace.
         age=(self.quality.get("heartbeat_at") or 0)-(record.get("synced_at") or 0)
-        limit=85 if name in ("garage","configuration","depot","crew","barracks","research","ownership","discounts","other_resources") else 20
+        limit=85 if name in ("garage","configuration","depot","crew","barracks") else 20
         if self.live and not -5<=age<=limit:return None
         return record.get("data")
     def resources(self):
@@ -77,6 +77,16 @@ class AccountEvidence:
         matches=[r for r in general.get("rows",[]) if r.get("tank_id")==tank and r.get("inventory_id") in ownership.get("inventory_ids",[])]
         return matches[0] if len(matches)==1 else None
     def depot(self,category,item):
+        # Watched item price records already carry the native inventoryCount.
+        # Prefer that per-item observation to the older general depot sample.
+        # A null explicit observation is unknown, never zero.
+        priority=self.section("priority_prices")
+        if isinstance(priority,dict) and str(item) in priority:
+            row=priority[str(item)]
+            if (self.sections["priority_prices"]["synced_at"] >=
+                    (self.sections.get("depot") or {}).get("synced_at",0)):
+                if row is None:return None
+                if "inventoryCount" in row:return count(row["inventoryCount"]) if row.get("intCD")==item else None
         s=self.section("depot")
         values=s.get(DEPOT_CATEGORIES.get(category,category)) if isinstance(s,dict) else None
         if not isinstance(values,dict):return None

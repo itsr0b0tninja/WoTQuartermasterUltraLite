@@ -63,6 +63,20 @@ class ModTests(unittest.TestCase):
         device.mayRemove=lambda veh:(False,'unavailable')
         self.assertIsNone(m.equipment_removal_quote(items,object(),device))
 
+    def test_watched_stock_reads_native_synced_count(self):
+        m=self.mod
+        item=types.SimpleNamespace(intCD=17,userName="Shell",itemTypeName="shell",itemTypeID=5,inventoryCount=999,
+            buyPrices=types.SimpleNamespace(itemPrice=types.SimpleNamespace(price={"credits":10},defPrice={"credits":10})))
+        seen=[]
+        inventory=types.SimpleNamespace(isSynced=lambda:True,getItems=lambda kind,cd:seen.append((kind,cd)) or 3)
+        items=types.SimpleNamespace(inventory=inventory,getItemByCD=lambda cd:item)
+        self.assertEqual(m.target_price(items,17,m.Probe())["inventoryCount"],3)
+        self.assertEqual(seen,[(5,17)])
+        inventory.getItems=lambda *args:None
+        self.assertEqual(m.target_price(items,17,m.Probe())["inventoryCount"],0)
+        inventory.isSynced=lambda:False
+        self.assertIsNone(m.target_price(items,17,m.Probe())["inventoryCount"])
+
     def test_garage_only_priority_and_resume(self):
         self.tick(30);self.assertEqual(self.cache_reads,0);self.assertEqual(self.calls,[])
         self.assertEqual(self.snapshot()["status"],"outside_garage")

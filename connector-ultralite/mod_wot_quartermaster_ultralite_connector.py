@@ -434,6 +434,15 @@ def target_price(items,cd,p):
     item=items.getItemByCD(cd)
     if natural(item.intCD,1,0xffffffff)!=cd:raise ValueError('Item identity mismatch')
     row=price_row(item,p,'price')
+    # FittingItem.inventoryCount is populated from inventory.getItems(type, CD).
+    # Read that exact synced per-item requester directly rather than a cached
+    # item object's default zero. Only a native absent entry is zero.
+    if getattr(item,'itemTypeName',None)!='vehicle':
+        def watched_stock():
+            synced(items,'inventory')
+            value=items.inventory.getItems(item.itemTypeID,cd)
+            return 0 if value is None else natural(value)
+        row['inventoryCount']=p.get('price.inventoryCount',watched_stock)
     row['personal_discount_price']=p.get('personal_discount_price',lambda:money_row(items.shop.getPersonalVehicleDiscountPrice(cd))) if getattr(item,'itemTypeName',None)=='vehicle' else None
     # Blueprint percentage is observed only when the exact vehicle API succeeds.
     row['blueprint_discount_pct']=p.get('blueprint_discount_pct',lambda:items.blueprints.getBlueprintDiscount(cd,item.level)) if getattr(item,'itemTypeName',None)=='vehicle' else None
