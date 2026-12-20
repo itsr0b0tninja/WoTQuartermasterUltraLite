@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .core.database import Database
 from .core.accounts import Accounts
+from .core.connector import ConnectorClient
 from .core.reference import ReferenceDatabase, read_json
 from .core.compatibility import CompatibilityCache
 from .core.foundation import PRODUCT, VERSION, Settings, default_root, setup_logging
@@ -42,7 +43,12 @@ def main(argv=None):
         logger = setup_logging(root)
         logger.info("STARTUP %s", VERSION)
         accounts = Accounts(db, logger)
-        window = Window(settings, logger, accounts)
+        connector = ConnectorClient(root, accounts, logger)
+        window = Window(settings, logger, accounts, connector)
+        connector_timer = QTimer(window)
+        connector_timer.timeout.connect(window.poll_connector)
+        window.poll_connector()
+        connector_timer.start(1000)
         window.show_restored()
         failure = []
         def prepare_reference():

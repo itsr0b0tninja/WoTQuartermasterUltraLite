@@ -12,7 +12,8 @@ KEY = re.compile(r"(eu|na|asia)-[a-f0-9]{24}\Z")
 RESOURCE_FIELDS = ("credits", "gold", "bonds", "free_xp", "premium", "premium_expiry")
 # Names of internal persistence domains, not proposed connector wire fields.
 DOMAINS = frozenset(("garage", "research", "combat_xp", "crew", "barracks", "depot",
-                     "configuration", "prices", "discounts", "other_resources"))
+                     "configuration", "prices", "discounts", "other_resources", "ownership",
+                     "priority_configuration", "priority_crew", "priority_prices", "sync_quality"))
 MAX_PROFILES = 128
 MAX_PAYLOAD = 16 * 1024 * 1024
 
@@ -114,7 +115,7 @@ class Accounts:
             conn.execute("UPDATE app_state SET active_account=? WHERE singleton=1", (key,))
         self.log.info("ACCOUNT_OFFLINE_SELECTED")
 
-    def apply_report(self, report, *, sections=None):
+    def apply_report(self, report, *, sections=None, section_times=None, resource_at=None):
         """Adopt validated Lite-style identity/resources and normalized domain snapshots.
 
         `sections` is an internal adapter argument (domain -> complete payload).
@@ -138,6 +139,11 @@ class Accounts:
                 validate_resources(resource_values)
             require(sections is None or isinstance(sections, dict) and set(sections) <= DOMAINS,
                     "Unknown account storage domain")
+            require(section_times is None or isinstance(section_times,dict) and set(section_times) <= set(sections or {}), "Invalid domain timestamps")
+            for stamp in (section_times or {}).values():
+                require(valid_timestamp(stamp) and stamp <= hb+5, "Invalid domain timestamp")
+            if resource_at is not None:
+                require(valid_timestamp(resource_at) and resource_at <= hb+5,"Invalid resource timestamp")
             if sections is not None:
                 for payload in sections.values():
                     require(payload is None or isinstance(payload, (dict, list)), "Invalid domain payload")
@@ -168,12 +174,15 @@ class Accounts:
                     if resources["premium"] is not True:
                         resources["premium_expiry"] = None
                     if fresh_fields:
-                        write_section(conn, key, "resources", resources, hb)
+                        write_section(conn, key, "resources", resources, resource_at if resource_at is not None else hb)
                         if len(fresh_fields) == len(RESOURCE_FIELDS):
                             fresh.add("resources")
                 for name_, payload in (sections or {}).items():
                     if payload is not None:
-                        write_section(conn, key, name_, payload, hb)
+                        prior = conn.execute("SELECT synced_at FROM account_sections WHERE account_key=? AND section=?", (key,name_)).fetchone()
+                        if section_times is not None and prior and (section_times or {}).get(name_,hb) < prior["synced_at"]:
+                            continue
+                        write_section(conn, key, name_, payload, (section_times or {}).get(name_,hb))
                         fresh.add(name_)
                 conn.execute("UPDATE app_state SET active_account=? WHERE singleton=1", (key,))
             self.connected = self.live = True

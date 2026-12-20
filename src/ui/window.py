@@ -27,13 +27,15 @@ def unavailable_button(text):
 
 
 class Window(QMainWindow):
-    def __init__(self, settings, logger, accounts=None):
+    def __init__(self, settings, logger, accounts=None, connector=None):
         super().__init__()
         self.settings, self.logger, self.accounts = settings, logger, accounts
+        self.connector = connector
         self.controls = {}
         self.reference_cache = None
         self.reference_vehicles = []
         self.garage_ids = None
+        self.rendered_account_key = None
         self.setWindowTitle("Quartermaster Ultra Lite — development")
         self.setMinimumSize(680, 460)
         self.resize(900, 660)
@@ -83,6 +85,9 @@ class Window(QMainWindow):
         self.statusBar().showMessage(settings.warning or "Development foundation • no account data")
         self.navigate("Progress")
         self.render_account()
+        if connector is not None:
+            self.setup_tank.selectionChanged.connect(lambda _: self.refresh_connector_priority())
+            self.render_connector()
 
     def select_saved_account(self, key):
         if self.accounts is None or key is None:
@@ -92,6 +97,55 @@ class Window(QMainWindow):
         except (ValueError, OSError, sqlite3.Error):
             self.statusBar().showMessage("Account selection failed; saved data retained.")
         self.render_account()
+        if self.connector is not None:self.render_connector()
+
+    def refresh_connector_priority(self):
+        c=self.connector
+        if c is None or not c.ready():return
+        state=self.accounts.view() or {}
+        progression=state.get("progression") or {}
+        target=progression.get("target") or {}
+        route=progression.get("route") or []
+        # Section 08 supplies the first outstanding step in the persisted route.
+        step=route[0] if isinstance(route,list) and route and isinstance(route[0],dict) else {}
+        ids=[x for x in (step.get("tank_id"),target.get("tank_id"),self.setup_tank.current_data()) if type(x) is int and 0<x<=0xffffffff]
+        c.set_priority(tank_ids=ids,crew_ids=c.priority["crew_ids"],item_ids=c.priority["item_ids"],watch_roster=c.priority["watch_roster"])
+
+    def render_connector(self):
+        c=self.connector
+        if c is None:return
+        state=self.accounts.view()
+        stamp=datetime.fromtimestamp(state["last_sync"], timezone.utc).strftime("%d %b %Y %H:%M UTC") if state else "never"
+        self.connection_header.setText(c.status+"\nLast sync: "+stamp)
+        self.sync_button.setEnabled(c.ready() and c.manual is None)
+        self.connector_region.setEnabled(not self.accounts.connected)
+        note=c.status+("\n"+c.note if c.note else "")
+        if c.snapshot:
+            note+="\nGame: "+c.snapshot["game_version"]+" • live compatibility not yet certified"
+            incomplete=[k for k,v in c.snapshot["sections"].items() if v["status"]!="ok"]
+            if incomplete:note+="\nPartial or unavailable: "+", ".join(sorted(incomplete))
+        self.connector_status.setText(note)
+        self.refresh_connector_priority()
+
+    def poll_connector(self):
+        if self.connector.poll():
+            self.render_account()
+            self.render_connector()
+
+    def change_connector_region(self):
+        region=self.connector_region.currentData()
+        if not region or region==self.connector.region:return
+        try:self.connector.configure_region(region)
+        except (ValueError,OSError):self.statusBar().showMessage("Region change failed.")
+        self.connector_region.blockSignals(True)
+        self.connector_region.setCurrentIndex(self.connector_region.findData(self.connector.region))
+        self.connector_region.blockSignals(False)
+        self.render_connector()
+
+    def request_manual_sync(self):
+        try:self.connector.manual_sync()
+        except (ValueError,OSError):self.statusBar().showMessage("Manual sync could not be requested.")
+        self.render_connector()
 
     def render_account(self):
         """Reload the shared header and saved route stub after every profile change."""
@@ -128,12 +182,21 @@ class Window(QMainWindow):
             self.clear_account_view()
             self.set_garage(None)
             return
+        if self.rendered_account_key != state["account_key"]:
+            self.rendered_account_key=state["account_key"]
+            self.setup_tank.set_current_data(None)
         self.account_header.setText(f"{state['username'] or 'Unknown username'}\nRegion: {state['region'].upper()}")
         stamp = datetime.fromtimestamp(state["last_sync"], timezone.utc).strftime("%d %b %Y %H:%M UTC")
         self.connection_header.setText(("Connected" if state["live"] else "Offline • cached data") + "\nLast sync: " + stamp)
         self.statusBar().showMessage(self.settings.warning or ("Connected account • engines unavailable" if state["live"] else "Cached account selected • live sync not available"))
         self.clear_account_view()
         self.set_garage(state["sections"].get("garage"))
+        membership=state["sections"].get("ownership")
+        garage=state["sections"].get("garage")
+        if membership and garage and isinstance(garage["data"],dict) and isinstance(garage["data"].get("rows"),list) and membership["synced_at"]>=garage["synced_at"]:
+            ids=set(membership["data"]["inventory_ids"])
+            self.garage_ids={r["tank_id"] for r in garage["data"]["rows"] if r["inventory_id"] in ids}
+            self.refresh_setup_tanks()
         progression = state["progression"]
         if progression:
             name = progression["target"].get("name")
@@ -156,6 +219,7 @@ class Window(QMainWindow):
         self.reference_vehicles = cache.vehicles()
         candidates = [v for v in self.reference_vehicles if v["researchable"]]
         m = cache.reference.active
+        if self.connector is not None:self.connector.expected_patch=m["game_version"]
         self.reference_status.setText(f"{m['game_version']} r{m['revision']} • {note}\n"
                                       f"{len(self.reference_vehicles):,} catalogue vehicles; {len(candidates):,} researchable candidates. "
                                       "Reference observations are not live account quotes.")
@@ -378,9 +442,22 @@ class Window(QMainWindow):
             signal = field.currentTextChanged if isinstance(field, QComboBox) else field.toggled if isinstance(field, QCheckBox) else field.valueChanged
             signal.connect(lambda value, k=key: self.update_settings({k: value}))
         box, body = panel("Connector")
-        body.addWidget(label(f"UltraLiteConnector: unavailable • priority {PRIORITY_SECONDS}s / general {GENERAL_SECONDS}s (garage only)", "muted"))
+        body.addWidget(label(f"UltraLiteConnector • priority {PRIORITY_SECONDS}s / general {GENERAL_SECONDS}s (garage only)", "muted"))
         self.sync_button = unavailable_button("Manual sync")
         body.addWidget(self.sync_button)
+        if self.connector is not None:
+            self.connector_status=label(self.connector.status,"muted")
+            body.addWidget(self.connector_status)
+            self.connector_region=QComboBox()
+            for name,value in (("Choose region",None),("EU","eu"),("NA","na"),("ASIA","asia")):
+                self.connector_region.addItem(name,value)
+            self.connector_region.setCurrentIndex(self.connector_region.findData(self.connector.region))
+            self.connector_region.currentIndexChanged.connect(self.change_connector_region)
+            form=QFormLayout()
+            form.addRow("Game region",self.connector_region)
+            body.addLayout(form)
+            self.sync_button.clicked.connect(self.request_manual_sync)
+            body.addWidget(label("Connector installation and updates become available in Section 10.","muted"))
         layout.addWidget(box)
         box, body = panel("Shared database")
         self.reference_status = label("Checking local database…", "muted")
