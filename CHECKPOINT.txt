@@ -1,5 +1,5 @@
 WoTQuartermasterUltraLite — DEVELOPMENT CHECKPOINT
-2026-12-20 | Target: one complete v1.0.0 | Sections 01–08 source integrated; awaiting Section 09 authorisation
+2026-12-20 | Target: one complete v1.0.0 | Sections 01–09 source integrated; awaiting Section 10 authorisation
 Authoritative specification:
 https://docs.google.com/document/d/13YTRweRlebJRRYJIUTucewc9Hlsq16B38qapY0ZvISI/edit
 Section 01 source: b32c6e5c6f1264aa20c3a4f461c83ee77508739c
@@ -12,6 +12,7 @@ Section 06B correction source: 4af237eef0d9843fa0698810bc1b783805463745
 Section 07 source: ed5936a13c3970c50e6c53fa7ff4d02cd618961e
 Section 08A source: d63dcbc03c74848fc34ee3d33f1ef2caf2aba83d
 Section 08B source: 81de5ec883ee2a2968948ff352861fe82e8719ee
+Section 09 source: fd051c1fc421f08c8cf214196f0d4f511b72dccc
 
 COMPLETED
 01: Python/PySide6 five-tab emerald/dark-grey shell, Progress default, settings,
@@ -133,7 +134,28 @@ resources and wallet buffer; retained legal equipment and partial ammo, ordered
 TXT checklist for remaining upgrades/supplies/equipment/crew/field choices.
 Account/target fence and connector priority watches for live route refresh.
 Verified native Tier I zero consumable slots and documented zero-credit shells
-are distinct from missing data. No changes to Full/Lite/shared DB; no packages
+are distinct from missing data. 09: Progress shows the verified owned progression tank (not garage selection),
+confirmed target, first incomplete action, immediate XP/credit progress,
+acquisition preparation and wallet reserve, and two concise next objectives.
+Research Path highlights the current step. Display metrics refresh directly
+from confirmed observations while the existing ordered route recalculates;
+observed unlock/acquisition/mount changes are labelled pending route refresh.
+Independent Changes needing attention shows mounted-gun ammo/consumable
+shortfalls, currently affordable role-improving route actions and named
+selectable perks (target-bound or transient own-role). Joint supply budget
+protects immediate objective funds and higher wallet buffer, distinguishes
+reference estimates, and avoids speculative future purchases. Advice uses
+only active account/target/evidence; stale/cached observations labelled,
+resolved advice removed, no-change state and partial-evidence notice. Persist
+current deduplicated advice with account/target/prior-route transaction fence;
+background route/advice completion and failures also fenced. Native synced
+inventory.getItems(itemTypeID, intCD) reuses watched priority price rows for
+exact depot counts; zero and unavailable distinct; latest observations win.
+Priority watches put immediate steps, affected supply items, current tank and
+named crew before future route items; garage-only existing 5/60s schedule.
+Logs objective/route/advice changes, not repeated heartbeat or battle history.
+Cached planning cannot newly complete target/export until verified live.
+No changes to Full/Lite/shared DB; no packages
 or public releases.
 
 REAL PACKAGE VERIFIED
@@ -151,6 +173,15 @@ Development: python -m src.main --reference-package PATH --reference-manifest PA
 Normal startup: python -m src.main (install requirements.txt).
 
 TESTS
+PASS: 09 full official-package regression 81/81 (before final UI/priority
+      refinements); final pinned PySide6 6.8.3 suite 76 passed / 7 fixture skips
+      (83 collected), final focused official-package/connector/UI 30/30.
+      Verified actual 429 topology plus observed LHMTV unlock removes completed
+      research, Manticore native ammo delta clears when loaded, named native
+      perk availability and selection, wallet reserve/stock and new-gun tests,
+      account-fenced advice persistence/replacement, cached distinction and
+      native priority stock validation. Final compileall and Python2 grammar
+      passed. Live game, Windows and post-battle responsiveness not accepted.
 PASS: 08B official-package regression 74/74 before final zero-cost/slot and
       validation refinements; final suite 69 pass / 7 fixture skips (76 collected);
       final focused official fixture 8/8, including 429 topology, all eleven
@@ -231,16 +262,23 @@ KNOWN / DEFERRED
   occupied equipment without verified affordable removal, and field budget without live unlock
   evidence is a conditional forecast only. Fully Configured remains disabled
   until the complete integrated model is verified. No release until resolved.
+- Section 09 dynamic advice uses exact mounted signature and verified supply
+  deltas plus immediate role-improving actions from the bounded route solver;
+  actual 5-second response timing, complete combined setup effects, field/slot
+  state and live crew/depot API behaviour still require Section 11 verification.
+  No unverified field-change advice is issued.
 - Section 10 download/update/connector installation; Section 12 Windows build.
   No packages in source. Publish only on separate explicit approval.
 
-NEXT — SECTION 09 (requires explicit authorisation)
-1. Implement Progress tab dynamic recommendations: current/target tank, active
-   objective and progress, next two objectives, Changes Needing Attention.
-2. Integrate route and connector events (new gun/tank, equipment/ammo/crew/perk
-   and resources) with account fences, deduplication, safe advice and priority
-   watches; test refresh, stale state, target completion and official fixture.
-3. Section 10 update systems; 11 integration/acceptance corrections (including
-   complete configured-score modeling and live verification); 12 Windows build
-   and release approval. Do not modify Full/Lite/shared DB without permission.
+NEXT — SECTION 10 (requires explicit authorisation)
+1. Implement application, shared database and connector update systems using
+   existing Quartermaster patterns. Verify manifest/schema/digest and atomic
+   current/previous rollback, connector compatibility/install/update and user
+   approved application update workflow. Preserve account/settings data.
+2. Test corrupt/incompatible package handling, network/rollback failures,
+   connector installation paths and update version comparisons. No public
+   release or changes to Full/Lite/shared DB without permission.
+3. Section 11 integrated corrections and acceptance (including complete
+   configured score, exact effects, live game/readback and responsiveness);
+   Section 12 Windows GitHub Actions build and separate release approval.
 Final Windows EXE/connector via GitHub Actions after source integration.
