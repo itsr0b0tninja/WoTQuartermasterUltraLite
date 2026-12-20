@@ -1,43 +1,56 @@
 WoTQuartermasterUltraLite — DEVELOPMENT CHECKPOINT
-2026-12-20 | Target: one complete v1.0.0 | Section 01 complete
+2026-12-20 | Target: one complete v1.0.0 | Sections 01–02 complete
 Authoritative specification:
 https://docs.google.com/document/d/13YTRweRlebJRRYJIUTucewc9Hlsq16B38qapY0ZvISI/edit
-Source commit: b32c6e5c6f1264aa20c3a4f461c83ee77508739c
+Section 01 source: b32c6e5c6f1264aa20c3a4f461c83ee77508739c
+Section 02 source: 576af71908313b6f86bf379cdf9255d685a82da7
 
-COMPLETED 01
-- Python 3.12/PySide6 6.8.3 portable foundation; independent local folder and lock.
-- Emerald/dark-grey compact, resizable five-tab shell; Progress default.
-- Account/connection header, honest unavailable states and disabled service actions.
-- Calculator methods, tier VI–XI defaults, role/sub-role and setup controls.
-- Search-first, case-insensitive substring dropdown with stable option IDs.
-- Validated shared spending, wallet, Free XP, gold and crew settings; wallet/all resets.
-- Atomic INI preference persistence, geometry, dynamic read-only Rules and bounded diagnostics.
-- Reused Lite's palette/panel, atomic settings, portable path and logging patterns.
-- No changes to Full, Lite or shared DB; no packages or releases.
+COMPLETED
+01: Python/PySide6 foundation, emerald/dark-grey resizable five-tab interface,
+Progress default, settings/defaults, live Rules reference, searchable dropdown,
+bounded diagnostics, startup lock and disabled unavailable service actions.
+02: Independent ultralite.sqlite3 schema v1, transactional shared preferences and
+window geometry; one-time migration of Section 01 INI (original retained).
+Lite-compatible eu/na/asia + 24-hex hashed identity; no raw ID or login.
+Separate account-scoped resources, garage, research, combat XP, crew, barracks,
+depot, configuration, prices, discounts and other resource snapshots.
+One atomic target/route/advice record per account; expected-account guard.
+Offline selection and persistent active profile; cached header uses name/region,
+last successful sync and clear cached status; no extra account tab.
+Validated report ingestion boundary supports automatic switching on verified
+reports, stale rejection, partial resource freshness and rollback.
+No changes to Full, Lite or shared DB; no packages/release.
 
-TESTS
-PASS: QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v (8 tests)
+TESTS (Linux, synthetic account/connector reports)
+PASS: QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v (20 tests)
 PASS: python -m compileall -q src tests
-PASS: QT_QPA_PLATFORM=offscreen python -m src.main --root <temporary-folder> --smoke-test
-PASS: offscreen compact 680x460 navigation/layout; no horizontal overflow observed in initial layout inspection.
-Linux source tests only; Windows execution/packaging and real-game acceptance deferred.
+PASS: QT_QPA_PLATFORM=offscreen python -m src.main --root <temp> --smoke-test twice
+PASS: cached-account UI switch/resume; compact 680x460 all tabs, no horizontal overflow.
+Migration, corruption recovery, shared preferences, per-account separation,
+same hash/different region, persistence/restart, stale/invalid rejection,
+transaction rollback and single active target covered. Windows/live-game not tested.
 
 KNOWN / DEFERRED
-Account data, account switching, SQLite, catalogue, connector, score profiles,
-recommendation engines, actual sync and target confirmation are not implemented.
-Section 01 stores shared preferences in a temporary independent INI; migrate
-preferences into the shared local app DB in Section 02, retain window geometry.
-Settings spin boxes use nonnegative 32-bit Qt integer range; no game cap implied.
-Run entry point from repository root: python -m src.main (install requirements.txt).
-No public version/release or Windows EXE has been generated.
+- Actual connector transport and field validation (04) not built; account reports
+  are validated fixtures. Internal storage domains are NOT invented wire fields.
+  No accounts appear until verified reports are supplied. No real account data collected.
+- Snapshot and route payloads are normalized internal JSON, later engines/adapter
+  own exact domain contracts; domain freshness tracks latest accepted report.
+- Local DB uses SQLite standard library, schema version 1, max 128 profiles
+  (existing Lite bound), 16 MiB per encoded payload (safety bound, not game cap).
+- Shared catalogue, compatibility/score caches, profiles, actual route/scoring
+  logic, setup recommendations and update systems pending.
+- Run from repo root: python -m src.main (install requirements.txt).
 
-NEXT — SECTION 02 (requires explicit authorisation)
-1. Read current Living Project Specification and this checkpoint; inspect current source.
-2. Inspect Lite src/core/accounts.py and existing local persistence patterns read-only.
-3. Implement local SQLite schema, shared preferences and migration, isolated
-   account identity/profile state, active target/route persistence and offline selection.
-4. Integrate header and account selection without adding an Account tab; clearly label cache.
-5. Test persistence, identity separation, switching, rollback and migration; commit and update this checkpoint.
-Do not begin Section 03 until authorised. Final Windows executable and connector
-build through GitHub Actions only after all source sections are integrated; publish
-only with separate explicit approval.
+NEXT — SECTION 03 (requires explicit authorisation)
+1. Read current Living Project Specification and this checkpoint.
+2. Inspect shared WoTQuartermasterDB current manifest/QMPACK and Lite
+   src/core/database.py and qmpack.py read-only; verify real contract/version.
+3. Integrate shared reference DB validation/loading read-only, with distinct
+   local compatibility cache keyed by version/revision/digest and invalidation.
+4. Verify available static tank/module/equipment/crew/field-modification data,
+   surface honest unavailable fields, and wire eligible reference selections
+   where practical without building scoring/connector or modifying shared DB.
+5. Run relevant tests; commit to Ultra Lite and update this checkpoint.
+Do not begin Section 04 without authorisation. Final Windows EXE/connector
+through GitHub Actions after source integration; publish only with explicit approval.
