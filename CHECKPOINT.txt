@@ -1,56 +1,78 @@
 WoTQuartermasterUltraLite — DEVELOPMENT CHECKPOINT
-2026-12-20 | Target: one complete v1.0.0 | Sections 01–02 complete
+2026-12-20 | Target: one complete v1.0.0 | Sections 01–03 complete
 Authoritative specification:
 https://docs.google.com/document/d/13YTRweRlebJRRYJIUTucewc9Hlsq16B38qapY0ZvISI/edit
 Section 01 source: b32c6e5c6f1264aa20c3a4f461c83ee77508739c
 Section 02 source: 576af71908313b6f86bf379cdf9255d685a82da7
+Section 03 source: 64261b3090e8bc7ff2ef783d292d7eb49ae0dbe2
 
 COMPLETED
-01: Python/PySide6 foundation, emerald/dark-grey resizable five-tab interface,
-Progress default, settings/defaults, live Rules reference, searchable dropdown,
-bounded diagnostics, startup lock and disabled unavailable service actions.
-02: Independent ultralite.sqlite3 schema v1, transactional shared preferences and
-window geometry; one-time migration of Section 01 INI (original retained).
-Lite-compatible eu/na/asia + 24-hex hashed identity; no raw ID or login.
-Separate account-scoped resources, garage, research, combat XP, crew, barracks,
-depot, configuration, prices, discounts and other resource snapshots.
-One atomic target/route/advice record per account; expected-account guard.
-Offline selection and persistent active profile; cached header uses name/region,
-last successful sync and clear cached status; no extra account tab.
-Validated report ingestion boundary supports automatic switching on verified
-reports, stale rejection, partial resource freshness and rollback.
-No changes to Full, Lite or shared DB; no packages/release.
+01: Python/PySide6 five-tab emerald/dark-grey shell, Progress default, settings,
+dynamic Rules, searchable dropdowns, geometry, bounded log, unavailable actions disabled.
+02: SQLite local state, one-time shared preference/geometry INI migration, Lite-compatible
+region+24-hex account identity, isolated snapshots and target/route/advice, offline
+account selection and cached header, transaction rollback and account guards.
+03: Reused Lite read-only QMPACK reader and official manifest/integrity checks.
+Local verified package registry (current/previous, downgrade/conflict protection).
+SQLite schema v2 migrates v1 without touching accounts/preferences. Separate static
+cache keyed by game version, revision, SHA-256 and cache format. Background extraction,
+atomic cache swap, generation fence, reuse on startup, invalidation on change.
+Caches catalogue, module contexts/configurations/load evidence, research edges/defaults,
+stock slot and fit profiles, exact crew file evidence and field modification definitions;
+vehicle-specific tree candidates and lazy cached exact turret/gun shell contexts.
+Reference nation/researchable tank and standalone all-tank selections are populated;
+garage-only selection uses saved normalized garage rows when available.
+No external repos altered; no package binaries committed, no EXE or public release.
 
-TESTS (Linux, synthetic account/connector reports)
-PASS: QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v (20 tests)
-PASS: python -m compileall -q src tests
-PASS: QT_QPA_PLATFORM=offscreen python -m src.main --root <temp> --smoke-test twice
-PASS: cached-account UI switch/resume; compact 680x460 all tabs, no horizontal overflow.
-Migration, corruption recovery, shared preferences, per-account separation,
-same hash/different region, persistence/restart, stale/invalid rejection,
-transaction rollback and single active target covered. Windows/live-game not tested.
+REAL PACKAGE VERIFIED
+WoTQuartermasterDB-2.4.2.2-r1.qmpack (27,095,040 bytes)
+SHA-256 ed95108b561e1da0aa17bdd14cea1ded408bed2303822c04b106d2f4ebd80b3b
+Manifest: https://github.com/itsr0b0tninja/WoTQuartermasterDB/blob/main/database.json
+Full integrity: 73 sections, 233 protected reference rules. 1,363 catalogue vehicles;
+429 F2P researchable candidates using observed identity, price, incoming research links
+and tier-I roots. Initial cache ~9–11s on Linux, ~26 MiB SQLite cache; repeat startup
+reuses cache, no background re-inflation during account polling.
+Actual package optional test input: save official database.json beside the official
+release QMPACK, set ULTRALITE_TEST_MANIFEST=/path/database.json.
+Development/offline import: python -m src.main --reference-package PATH --reference-manifest PATH
+Normal startup: python -m src.main (install requirements.txt). Package updater in 10.
+
+TESTS
+PASS: QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
+      with official fixture: 28/28; without it 25 pass, 3 fixture tests skip.
+PASS: compileall; actual package startup import and cache-reuse smoke restart.
+PASS: complete package deep verification, actual synthetic revision change and corrupt
+current fallback, cache rollback/fencing, schema migration, catalogue UI and garage filters.
+Linux source-level tests; Windows and real game acceptance deferred.
 
 KNOWN / DEFERRED
-- Actual connector transport and field validation (04) not built; account reports
-  are validated fixtures. Internal storage domains are NOT invented wire fields.
-  No accounts appear until verified reports are supplied. No real account data collected.
-- Snapshot and route payloads are normalized internal JSON, later engines/adapter
-  own exact domain contracts; domain freshness tracks latest accepted report.
-- Local DB uses SQLite standard library, schema version 1, max 128 profiles
-  (existing Lite bound), 16 MiB per encoded payload (safety bound, not game cap).
-- Shared catalogue, compatibility/score caches, profiles, actual route/scoring
-  logic, setup recommendations and update systems pending.
-- Run from repo root: python -m src.main (install requirements.txt).
+- Live connector not implemented; no real account data collected. Actual source
+  contract review needed; Lite published version previously listed game 2.4.2.1;
+  catalogue now 2.4.2.2. Do not assume compatibility.
+- Stock fit observations are historical, configuration load legality can be unverified.
+  Never present stock-only fitting or missing statistics as upgraded/fully configured proof.
+- Crew file evidence can omit secondary role decoding; generic VI–X field trees
+  retained but exact per-vehicle game-role mapping not assumed; Tier XI exact-name tree
+  candidates provided. Validate mapping, actual unlocked mods/slot status and complete
+  effects in 04–07. Real recommendation/score/route engines pending.
+- Base reference costs are not live quotes; unavailable values stay unavailable.
+- Section 10 handles official download/update/install workflow; local import now
+  exists for testing. No reference catalogue bundled in GitHub source.
+- Cache build is asynchronous; heavy extraction outside DB writer transaction.
+  Account selection/caches and shared weights must remain separate.
 
-NEXT — SECTION 03 (requires explicit authorisation)
-1. Read current Living Project Specification and this checkpoint.
-2. Inspect shared WoTQuartermasterDB current manifest/QMPACK and Lite
-   src/core/database.py and qmpack.py read-only; verify real contract/version.
-3. Integrate shared reference DB validation/loading read-only, with distinct
-   local compatibility cache keyed by version/revision/digest and invalidation.
-4. Verify available static tank/module/equipment/crew/field-modification data,
-   surface honest unavailable fields, and wire eligible reference selections
-   where practical without building scoring/connector or modifying shared DB.
-5. Run relevant tests; commit to Ultra Lite and update this checkpoint.
-Do not begin Section 04 without authorisation. Final Windows EXE/connector
-through GitHub Actions after source integration; publish only with explicit approval.
+NEXT — SECTION 04 (requires explicit authorisation)
+1. Read current specification and CHECKPOINT.txt; inspect Lite connector source/ini,
+   Full connector relevant research, crew, depot, modules, equipment, costs, fields.
+   Verify actual build/collector contract and reuse compatible collection functions.
+2. Build independent UltraLiteConnector and app-side validated synchronisation adapter
+   to the existing database Accounts.apply_report API and normalized domains.
+3. Implement garage-only 5s priority / 60s general polling, immediate priority
+   refresh on synchronised garage return, bounded batches, no battle polling,
+   manual sync, stale/unavailable UI, account switching; no invented fields.
+4. Source tests with fixture reports for identity, poll scheduling, partial data,
+   stale/malformed rejection, no-battle polling and priority refresh. Record any
+   live game verification gaps; no final connector packaging before Section 12.
+5. Commit source and update this checkpoint. Do not begin Section 05 without approval.
+Final Windows EXE/connector through GitHub Actions after source integration;
+publish only with separate explicit approval.
