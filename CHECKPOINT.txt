@@ -1,5 +1,5 @@
 WoTQuartermasterUltraLite — DEVELOPMENT CHECKPOINT
-2026-12-20 | Target: one complete v1.0.0 | Sections 01–05 source integrated
+2026-12-20 | Target: one complete v1.0.0 | Sections 01–06 source integrated (06 provisional)
 Authoritative specification:
 https://docs.google.com/document/d/13YTRweRlebJRRYJIUTucewc9Hlsq16B38qapY0ZvISI/edit
 Section 01 source: b32c6e5c6f1264aa20c3a4f461c83ee77508739c
@@ -7,6 +7,7 @@ Section 02 source: 576af71908313b6f86bf379cdf9255d685a82da7
 Section 03 source: 64261b3090e8bc7ff2ef783d292d7eb49ae0dbe2
 Section 04 source: 3de0c429d8f28b6ca7ae6739d1e98caa5763d7fb
 Section 05 source: e262382423ba34ec5569c8eea585051d6300fc7e
+Section 06 source: 6dcfaa0e5b90035112cb6d1dda9e6b6df5b469f5
 
 COMPLETED
 01: Python/PySide6 five-tab emerald/dark-grey shell, Progress default, settings,
@@ -43,6 +44,25 @@ Upgraded or fabricate bonuses. Suitability.configured_provider interface support
 a future verified full candidate + seed, separate mode cache.
 Source reuse (read-only Full blobs): playstyles.py ff7b4edf310dfcb591e393278aed060b2cc0cd78;
 suitability.py f17bb3b74bcb684e2881d97b1d3043a85fed1d18.
+06: Independent Tank Setup background service, automatic/manual role/sub-role,
+garage-only filter and Best/Available previews; never changes active target.
+Reuse Full inventory's separate price, quantity and mounted-item semantics
+(inventory.py blob f681f3e776efc84edaf3b220e49489dfec1b2a4c).
+Reference-generation equipment/consumable catalogue, exact XML family and
+incompatibility tags, individual weighted KPI ordering, observed slot category
+bonus, native turret/gun shell capacity and default-portion allocation. Best
+considers standard/bounty/bond/experimental candidates with observed effects;
+Available retains installed equipment, uses depot before purchasing, prices
+joint baskets, reports item and total costs, live/cached/reference evidence
+quality. Positive credit spending needs higher selected/active buffer plus
+immediate objective reserve; unknown active cost blocks positive claims.
+Gold/Free XP toggles and buffers, bonds distinct, never infer equipCoin or
+unverified precious resource amounts. Protected resource helper shared with
+future route/crew engine. Connector stores patch in sync_quality; requests
+selected setup items and reruns Available on changed evidence. Setup changes
+are advisory only, no game writes. Slot specialisation candidates and compatible
+food/fuel alternatives are explicitly conditional. Published researchable-only
+suspension rule recognized; no fabricated load limits. 
 No changes to Full/Lite/shared DB; no packages or public releases.
 
 REAL PACKAGE VERIFIED
@@ -60,8 +80,16 @@ Development: python -m src.main --reference-package PATH --reference-manifest PA
 Normal startup: python -m src.main (install requirements.txt).
 
 TESTS
-PASS: QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -q
-      official fixture 52/52; without fixture 47 pass, 5 skip.
+PASS: Section 06 regression: QT_QPA_PLATFORM=offscreen ULTRALITE_TEST_MANIFEST=...
+      python -m unittest discover -s tests -q : 57/57 official fixture.
+      Additional Setup UI account-fence test passed separately (58 total).
+      Final updated focused configuration tests 5/5 with official fixture,
+      including simulated wealthy account; no-fixture suite 52 pass, 6 skip.
+      Compileall passed. Live game/Windows not tested.
+New: native Manticore 30-round capacity, legal stock equipment families and
+consumables, available unknown-safe and rich simulated account, joint depot
+and installed arithmetic, buffer higher-of/objective reserve, role/target
+independence across heartbeat/account switch.
 13 new tests: exact category/selected group weights, independent save/reset,
 schema v2 migration, cross-tier/domain and missing-coverage safeguards,
 reference/profile cache invalidation, mode refusal of unverified candidates,
@@ -85,24 +113,37 @@ KNOWN / DEFERRED
 - Crew file evidence may omit secondary roles; exact VI–X field tree mapping
   unverified. Tier XI candidates exact-name. Stock fit observations not upgraded
   proof. Base reference costs not live quotes.
-- No route or affordability/crew engine yet. Target saved with pending_route;
-  Sections 06–09 must wire account/route-specific watches, advice and completion.
+- No route/crew engine yet. Target saved with pending_route; Section 08 must
+  produce explicit immediate objective credit_cost and wallet_buffer values,
+  wire route watches and protect accumulated credits; 09 dynamic advice.
+- Section 06 is a tested provisional implementation, NOT complete full fitting.
+  Individual KPI ordering is a bounded heuristic; no verified combined effects
+  or universal stacking formula, no exact upgraded equipment fits. Best/Available
+  cannot claim global optimum. Ammo is published default mix, ordinary
+  repair/medical/fire consumables selected; food/fuel conditional alternatives.
+  Field tree assignment, live unlocked field/slot state, actual field choices,
+  slot specialisation prices, and complete role benefits are missing. Bounty/
+  experimental shop acquisition and upgrades, demount cost and precious
+  spending are deferred until authoritative evidence exists. Unconfirmed costs
+  stay unknown; Available may show partial/estimated basket and retain occupied
+  equipment. Fully Configured remains disabled; do not silently substitute.
+  Complete remaining Section 06 evidence/model alongside crew/route integration
+  and before Section 11 acceptance; do not mark final release ready until resolved.
 - Section 10 download/update/connector installation; Section 12 Windows build.
   No packages in source. Publish only on separate explicit approval.
 
-NEXT — SECTION 06 (requires explicit authorisation)
-1. Read spec, this checkpoint, Full/Lite fitting, configuration and prices code;
-   inspect actual QMPACK module, shell, fit, equipment/consumable/field definitions
-   and effect observations. Verify applicability/stacking and load legality.
-2. Implement coherent role-specific module + equipment + ammo + consumable +
-   field modification/slot options, Best and Available Tank Setup, and combined
-   affordability (wallet buffers, immediate objective funds, depot, currencies,
-   target-only precious resource policy). Use observed live quotes/quality,
-   never invent unsupported values; use existing suitability engine and provide
-   verified full candidate attributes only when evidence supports them.
-3. Integrate automatic/manual tank role/sub-role and garage filter; preserve active
-   progression. Section 07 supplies crew effects/target-bound named crew planning;
-   enable Fully Configured Calculator only after complete coherent model exists.
-4. Test cost/buffer boundaries, legal fits, coherent effects, unavailable inputs,
-   official reference and UI. Commit, checkpoint; do not start 07 without approval.
+NEXT — SECTION 07 (requires explicit authorisation)
+1. Read existing specification and checkpoint; reuse Full/Lite named crew
+   collectors and actual crew/perk/book definitions, verify secondary roles,
+   qualifications, barracks and retraining requirements.
+2. Implement ordered role-specific perk recommendations, completed/empty slots,
+   target-bound crew plans across intermediate tanks (tier VI+ only, enabled
+   setting), recruitment/barracks alternatives and designated crew-book policy.
+3. Wire Tank Setup crew output and connector named-crew watches; keep accounts
+   isolated. Continue coherent configuration effects only when verified; keep
+   Fully Configured unavailable until exact complete model is supported.
+4. Test with official package and simulated accounts, commit and checkpoint.
+   Section 08 next only after approval; route objective reserve and route
+   spending/precious resources, then integrate remaining fit/model issues
+   before acceptance in 11. No public release until explicit approval.
 Final Windows EXE/connector via GitHub Actions after source integration.
