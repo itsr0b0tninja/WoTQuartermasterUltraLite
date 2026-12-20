@@ -1,0 +1,319 @@
+"""Five-tab Ultra Lite shell; service-backed actions stay disabled until implemented."""
+from PySide6.QtCore import QByteArray, Qt
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFormLayout, QFrame,
+    QHBoxLayout, QMainWindow, QPlainTextEdit, QPushButton, QRadioButton, QSpinBox,
+    QStackedWidget, QVBoxLayout, QWidget)
+
+from ..core.foundation import (DEFAULTS, MAX_NUMBER, POLICIES, ROLES, VERSION,
+                                PRIORITY_SECONDS, GENERAL_SECONDS, rules)
+from .widgets import STYLE, SearchDropdown, label, panel, scroll_page
+
+PAGES = ("Progress", "Research Path", "Calculator", "Tank Setup", "Settings")
+
+
+def choice(items):
+    field = QComboBox()
+    field.addItems(items)
+    return field
+
+
+def unavailable_button(text):
+    button = QPushButton(text)
+    button.setEnabled(False)
+    return button
+
+
+class Window(QMainWindow):
+    def __init__(self, settings, logger):
+        super().__init__()
+        self.settings, self.logger = settings, logger
+        self.controls = {}
+        self.setWindowTitle("Quartermaster Ultra Lite — development")
+        self.setMinimumSize(680, 460)
+        self.resize(900, 660)
+        self.setStyleSheet(STYLE)
+        root = QWidget()
+        self.setCentralWidget(root)
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        header = QFrame(objectName="header")
+        row = QHBoxLayout(header)
+        row.setContentsMargins(14, 10, 14, 10)
+        brand = label("Quartermaster Ultra Lite", "brand")
+        brand.setWordWrap(False)
+        row.addWidget(brand)
+        row.addStretch()
+        self.account_header = label("Account: unavailable\nRegion: —", "muted")
+        row.addWidget(self.account_header)
+        self.connection_header = label("Offline\nLast sync: never", "warning")
+        row.addWidget(self.connection_header)
+        outer.addWidget(header)
+        nav = QFrame(objectName="navigation")
+        bar = QHBoxLayout(nav)
+        bar.setContentsMargins(12, 5, 12, 7)
+        self.buttons, self.pages = {}, {}
+        self.nav = QButtonGroup(self)
+        self.nav.setExclusive(True)
+        self.stack = QStackedWidget()
+        builders = (self.progress, self.research_path, self.calculator, self.tank_setup, self.settings_page)
+        for name, builder in zip(PAGES, builders):
+            button = QPushButton(name)
+            button.setCheckable(True)
+            self.nav.addButton(button)
+            self.buttons[name] = button
+            bar.addWidget(button, 1)
+            button.clicked.connect(lambda checked=False, page=name: self.navigate(page))
+            page = builder()
+            self.pages[name] = page
+            self.stack.addWidget(page)
+        outer.addWidget(nav)
+        outer.addWidget(self.stack, 1)
+        self.statusBar().showMessage(settings.warning or "Development foundation • no account data")
+        self.navigate("Progress")
+
+    def navigate(self, page):
+        self.stack.setCurrentWidget(self.pages[page])
+        self.buttons[page].setChecked(True)
+        if page == "Settings":
+            self.refresh_log()
+
+    def progress(self):
+        page, layout = scroll_page()
+        box, body = panel("Active progression")
+        self.progress_tank = label("Current tank: unavailable")
+        self.target_tank = label("Target tank: none selected")
+        body.addWidget(self.progress_tank)
+        body.addWidget(self.target_tank)
+        layout.addWidget(box)
+        box, body = panel("Current objective")
+        self.objective = label("No active route. Select a target in Calculator once tank data is available.", "muted")
+        body.addWidget(self.objective)
+        layout.addWidget(box)
+        box, body = panel("Next two objectives")
+        self.next_objectives = label("No objectives available.", "muted")
+        body.addWidget(self.next_objectives)
+        layout.addWidget(box)
+        box, body = panel("Setup recommendations")
+        self.recommendations = label("Account and configuration data unavailable.", "muted")
+        body.addWidget(self.recommendations)
+        layout.addWidget(box)
+        layout.addStretch()
+        return page
+
+    def research_path(self):
+        page, layout = scroll_page()
+        box, body = panel("Remaining research and acquisition")
+        self.route_totals = label("Estimated XP: —   |   Estimated credits: —", "accent")
+        body.addWidget(self.route_totals)
+        self.route_steps = label("No active progression route.", "muted")
+        body.addWidget(self.route_steps)
+        layout.addWidget(box)
+        layout.addStretch()
+        return page
+
+    def calculator(self):
+        page, layout = scroll_page()
+        box, body = panel("Choose a progression target")
+        self.by_role = QRadioButton("Find a suitable tank by role")
+        self.by_tank = QRadioButton("Choose a specific researchable tank")
+        group = QButtonGroup(box)
+        group.addButton(self.by_role)
+        group.addButton(self.by_tank)
+        self.by_role.setChecked(True)
+        body.addWidget(self.by_role)
+        body.addWidget(self.by_tank)
+        self.calc_modes = QStackedWidget()
+        role_page = QWidget()
+        form = QFormLayout(role_page)
+        self.calc_role = choice(ROLES)
+        self.calc_subrole = choice(ROLES[self.calc_role.currentText()])
+        self.calc_role.currentTextChanged.connect(lambda role: self.change_subroles(self.calc_subrole, role))
+        form.addRow("Role", self.calc_role)
+        form.addRow("Sub-role", self.calc_subrole)
+        self.nation = SearchDropdown("All nations")
+        self.nation.setEnabled(False)
+        form.addRow("Nation", self.nation)
+        tiers = QWidget()
+        tier_layout = QHBoxLayout(tiers)
+        tier_layout.setContentsMargins(0, 0, 0, 0)
+        self.tiers = {}
+        for i, name in enumerate(("I","II","III","IV","V","VI","VII","VIII","IX","X","XI"), 1):
+            checkbox = QCheckBox(name)
+            checkbox.setChecked(i >= 6)
+            self.tiers[i] = checkbox
+            tier_layout.addWidget(checkbox)
+        form.addRow("Tiers", tiers)
+        self.calc_config = choice(("Fully Configured", "Upgraded"))
+        form.addRow("Calculation mode", self.calc_config)
+        self.calc_modes.addWidget(role_page)
+        tank_page = QWidget()
+        tank_form = QFormLayout(tank_page)
+        self.calc_tank = SearchDropdown("Tank database unavailable")
+        self.calc_tank.setEnabled(False)
+        tank_form.addRow("Tank", self.calc_tank)
+        self.calc_modes.addWidget(tank_page)
+        self.by_role.toggled.connect(lambda checked: self.calc_modes.setCurrentIndex(0 if checked else 1))
+        body.addWidget(self.calc_modes)
+        self.calculate = unavailable_button("Calculate")
+        body.addWidget(self.calculate)
+        body.addWidget(label("Calculation requires tank data and the scoring engine.", "muted"))
+        layout.addWidget(box)
+        box, body = panel("Results")
+        self.calc_results = label("No calculation yet.", "muted")
+        body.addWidget(self.calc_results)
+        self.confirm_target = unavailable_button("Confirm selected target")
+        body.addWidget(self.confirm_target)
+        layout.addWidget(box)
+        layout.addStretch()
+        return page
+
+    @staticmethod
+    def change_subroles(combo, role):
+        combo.clear()
+        combo.addItems(ROLES[role])
+
+    def tank_setup(self):
+        page, layout = scroll_page()
+        box, body = panel("Tank setup")
+        form = QFormLayout()
+        self.setup_tank = SearchDropdown("Tank database unavailable")
+        self.setup_tank.setEnabled(False)
+        form.addRow("Tank", self.setup_tank)
+        self.garage_filter = QCheckBox("Garage only")
+        form.addRow(self.garage_filter)
+        self.setup_role = choice(("Automatic", *ROLES))
+        self.setup_subrole = choice(("Automatic",))
+        def change(role):
+            self.setup_subrole.clear()
+            self.setup_subrole.addItems(("Automatic",) if role == "Automatic" else ROLES[role])
+        self.setup_role.currentTextChanged.connect(change)
+        form.addRow("Role", self.setup_role)
+        form.addRow("Sub-role", self.setup_subrole)
+        self.setup_mode = choice(("Best", "Available"))
+        form.addRow("Setup mode", self.setup_mode)
+        body.addLayout(form)
+        self.configure = unavailable_button("Calculate setup")
+        body.addWidget(self.configure)
+        body.addWidget(label("Recommendations and affordability require tank and account data.", "muted"))
+        layout.addWidget(box)
+        box, body = panel("Configuration")
+        self.setup_results = label("No setup calculated.", "muted")
+        body.addWidget(self.setup_results)
+        layout.addWidget(box)
+        layout.addStretch()
+        return page
+
+    def settings_page(self):
+        page, layout = scroll_page()
+        box, body = panel("Progression and resources")
+        self.setting_status = label(self.settings.warning, "warning")
+        self.setting_status.setVisible(bool(self.settings.warning))
+        body.addWidget(self.setting_status)
+        form = QFormLayout()
+        for key, name in (
+            ("spending", "Progression spending"), ("wallet_base", "Wallet base reserve (credits)"),
+            ("wallet_multiplier", "Replenishment multiplier"), ("free_xp_enabled", "Allow Free XP"),
+            ("free_xp_buffer", "Protected Free XP"), ("gold_enabled", "Allow gold"),
+            ("gold_buffer", "Protected gold"), ("crew_movement", "Allow crew movement")):
+            default = DEFAULTS[key]
+            field = choice(POLICIES) if key == "spending" else QCheckBox() if type(default) is bool else QSpinBox()
+            field.setObjectName(key)
+            if isinstance(field, QSpinBox):
+                field.setRange(0, MAX_NUMBER)
+                field.setGroupSeparatorShown(True)
+                field.setMinimumWidth(130)
+            self.controls[key] = field
+            form.addRow(name, field)
+        body.addLayout(form)
+        restore = QPushButton("Restore wallet defaults")
+        restore.clicked.connect(lambda: self.update_settings({"wallet_base": DEFAULTS["wallet_base"],
+                                                               "wallet_multiplier": DEFAULTS["wallet_multiplier"]}))
+        body.addWidget(restore)
+        reset = QPushButton("Restore all preference defaults")
+        reset.clicked.connect(lambda: self.update_settings({}, reset=True))
+        body.addWidget(reset)
+        layout.addWidget(box)
+        self.populate_controls()
+        for key, field in self.controls.items():
+            signal = field.currentTextChanged if isinstance(field, QComboBox) else field.toggled if isinstance(field, QCheckBox) else field.valueChanged
+            signal.connect(lambda value, k=key: self.update_settings({k: value}))
+        box, body = panel("Connector")
+        body.addWidget(label(f"UltraLiteConnector: unavailable • priority {PRIORITY_SECONDS}s / general {GENERAL_SECONDS}s (garage only)", "muted"))
+        self.sync_button = unavailable_button("Manual sync")
+        body.addWidget(self.sync_button)
+        layout.addWidget(box)
+        box, body = panel("Scoring profiles")
+        body.addWidget(label("Custom sub-role weights and individual resets will be available with the scoring engine.", "muted"))
+        layout.addWidget(box)
+        box, body = panel("Rules")
+        self.rules_view = QPlainTextEdit()
+        self.rules_view.setReadOnly(True)
+        self.rules_view.setMinimumHeight(230)
+        body.addWidget(self.rules_view)
+        self.refresh_rules()
+        layout.addWidget(box)
+        box, body = panel("Diagnostics")
+        self.log_view = QPlainTextEdit()
+        self.log_view.setReadOnly(True)
+        self.log_view.setMinimumHeight(100)
+        body.addWidget(self.log_view)
+        refresh = QPushButton("Refresh log")
+        refresh.clicked.connect(self.refresh_log)
+        body.addWidget(refresh)
+        layout.addWidget(box)
+        layout.addStretch()
+        return page
+
+    def populate_controls(self):
+        for key, field in self.controls.items():
+            field.blockSignals(True)
+            value = self.settings.values[key]
+            if isinstance(field, QComboBox):
+                field.setCurrentText(value)
+            elif isinstance(field, QCheckBox):
+                field.setChecked(value)
+            else:
+                field.setValue(value)
+            field.blockSignals(False)
+
+    def update_settings(self, changes, reset=False):
+        try:
+            self.settings.save(changes, reset=reset)
+            self.setting_status.setText("")
+            self.setting_status.hide()
+            self.logger.info("SETTINGS_UPDATED %s", "defaults" if reset else ", ".join(changes))
+        except (OSError, ValueError) as exc:
+            self.setting_status.setText(str(exc))
+            self.setting_status.show()
+            self.logger.warning("SETTINGS_SAVE_FAILED")
+        self.populate_controls()
+        self.refresh_rules()
+
+    def refresh_rules(self):
+        self.rules_view.setPlainText("\n\n".join(title + "\n" + text for title, text in rules(self.settings.values)))
+
+    def refresh_log(self):
+        try:
+            with (self.settings.root / "ultralite.log").open("rb") as file:
+                file.seek(0, 2)
+                file.seek(max(0, file.tell() - 16_384))
+                data = file.read().decode("utf-8", errors="replace")
+            self.log_view.setPlainText(data)
+        except OSError:
+            self.log_view.setPlainText("Log unavailable.")
+
+    def show_restored(self):
+        if self.settings.geometry:
+            try:
+                self.restoreGeometry(QByteArray.fromBase64(self.settings.geometry.encode("ascii")))
+            except UnicodeError:
+                pass
+        self.show()
+
+    def closeEvent(self, event):
+        try:
+            self.settings.save(geometry=bytes(self.saveGeometry().toBase64()).decode("ascii"))
+        except (OSError, ValueError):
+            self.logger.warning("WINDOW_STATE_NOT_SAVED")
+        super().closeEvent(event)

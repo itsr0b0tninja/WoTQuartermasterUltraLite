@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+.venv/
+portable-ultralite/
+build/
+dist/
+*.spec
