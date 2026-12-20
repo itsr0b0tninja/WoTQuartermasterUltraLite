@@ -1,5 +1,5 @@
 WoTQuartermasterUltraLite — DEVELOPMENT CHECKPOINT
-2026-12-20 | Target: one complete v1.0.0 | Sections 01–06 source integrated (06 provisional)
+2026-12-20 | Target: one complete v1.0.0 | Sections 01–06 source integrated; 06B static correction tested
 Authoritative specification:
 https://docs.google.com/document/d/13YTRweRlebJRRYJIUTucewc9Hlsq16B38qapY0ZvISI/edit
 Section 01 source: b32c6e5c6f1264aa20c3a4f461c83ee77508739c
@@ -8,6 +8,7 @@ Section 03 source: 64261b3090e8bc7ff2ef783d292d7eb49ae0dbe2
 Section 04 source: 3de0c429d8f28b6ca7ae6739d1e98caa5763d7fb
 Section 05 source: e262382423ba34ec5569c8eea585051d6300fc7e
 Section 06 source: 6dcfaa0e5b90035112cb6d1dda9e6b6df5b469f5
+Section 06B correction source: 4af237eef0d9843fa0698810bc1b783805463745
 
 COMPLETED
 01: Python/PySide6 five-tab emerald/dark-grey shell, Progress default, settings,
@@ -63,6 +64,18 @@ selected setup items and reruns Available on changed evidence. Setup changes
 are advisory only, no game writes. Slot specialisation candidates and compatible
 food/fuel alternatives are explicitly conditional. Published researchable-only
 suspension rule recognized; no fabricated load limits. 
+06B: Re-audited published package and corrected consumer code, not database.
+Compatibility cache v2 uses native role tags / exact Tier XI tree filenames.
+All 330 eligible VI–XI trees resolve; native node graphs, effects, paired
+choices, XP/credit prices and extra slot unlocks. Manticore 224,000 XP.
+Native 89-equipment catalogue incl. class-specific KPIs, explicit vehicle
+filters, role-slot variants, bounty/experimental depot upgrades with native
+currency and exact predecessor. Conditional bond exchange is a reference quote.
+Ordinary supported KPI composition produces a separate advisory projection;
+role-weighted ammo alternatives preserve default special-purpose shells, up to
+30% replacement; repair/medical retained where slots permit, fuel considered.
+Available prices joint basket and field allocation forecast; only verified
+unlocked/choice state permits incremental field costs. No fabricated state.
 No changes to Full/Lite/shared DB; no packages or public releases.
 
 REAL PACKAGE VERIFIED
@@ -80,6 +93,10 @@ Development: python -m src.main --reference-package PATH --reference-manifest PA
 Normal startup: python -m src.main (install requirements.txt).
 
 TESTS
+PASS: 06B full actual-package regression: 61/61 tests (no skips); compileall.
+      All 330 eligible field trees, 89 equipment records, Manticore XP/slot,
+      native class camouflage, composed HP, exact upgrade consumption and
+      currency, known/unknown field unlock state and budget, wealthy account.
 PASS: Section 06 regression: QT_QPA_PLATFORM=offscreen ULTRALITE_TEST_MANIFEST=...
       python -m unittest discover -s tests -q : 57/57 official fixture.
       Additional Setup UI account-fence test passed separately (58 total).
@@ -108,27 +125,25 @@ KNOWN / DEFERRED
   of combat performance. Validate combined effects and real game in 06–07/11.
 - Actual game and Windows connector acceptance, slot/field-mod readback, Python2.7
   build and performance pending. Component game_versions intentionally empty.
-  Raw equipCoin is not assumed experimental components. Partial observations
+  Raw equipCoin is used only for explicitly captured upgrade prices, not assumed
+  interchangeable with other resources. Partial observations
   require sync_quality and sample times; prior data cached. 5/60s simulated only.
-- Crew file evidence may omit secondary roles; exact VI–X field tree mapping
-  unverified. Tier XI candidates exact-name. Stock fit observations not upgraded
-  proof. Base reference costs not live quotes.
+- Crew file evidence may omit secondary roles. All 330 field tree mappings now
+  resolved and tested. Stock fit + explicit native upgraded filter is advisory
+  evidence, not live upgraded proof. Reference costs are not live quotes.
 - No route/crew engine yet. Target saved with pending_route; Section 08 must
   produce explicit immediate objective credit_cost and wallet_buffer values,
   wire route watches and protect accumulated credits; 09 dynamic advice.
-- Section 06 is a tested provisional implementation, NOT complete full fitting.
-  Individual KPI ordering is a bounded heuristic; no verified combined effects
-  or universal stacking formula, no exact upgraded equipment fits. Best/Available
-  cannot claim global optimum. Ammo is published default mix, ordinary
-  repair/medical/fire consumables selected; food/fuel conditional alternatives.
-  Field tree assignment, live unlocked field/slot state, actual field choices,
-  slot specialisation prices, and complete role benefits are missing. Bounty/
-  experimental shop acquisition and upgrades, demount cost and precious
-  spending are deferred until authoritative evidence exists. Unconfirmed costs
-  stay unknown; Available may show partial/estimated basket and retain occupied
-  equipment. Fully Configured remains disabled; do not silently substitute.
-  Complete remaining Section 06 evidence/model alongside crew/route integration
-  and before Section 11 acceptance; do not mark final release ready until resolved.
+- Remaining 06B integration/acceptance: crew and crew-food effects (07),
+  active-objective spending reserve (08), actual connector field unlock/paid
+  choice/slot readback, non-free demount fee/kit applicability, actual
+  combined-stat stacking incl. special mechanics, live upgraded fit and
+  Windows performance (11). Best/Available search is bounded, not proven global
+  optimum; unknown effects visibly excluded. Ammo replacement and candidate
+  ranking are heuristic policies, not proven battle optimum. Available retains
+  occupied non-free-removable equipment, and field budget without live unlock
+  evidence is a conditional forecast only. Fully Configured remains disabled
+  until the complete integrated model is verified. No release until resolved.
 - Section 10 download/update/connector installation; Section 12 Windows build.
   No packages in source. Publish only on separate explicit approval.
 
@@ -142,7 +157,10 @@ NEXT — SECTION 07 (requires explicit authorisation)
 3. Wire Tank Setup crew output and connector named-crew watches; keep accounts
    isolated. Continue coherent configuration effects only when verified; keep
    Fully Configured unavailable until exact complete model is supported.
-4. Test with official package and simulated accounts, commit and checkpoint.
+4. Before implementing each requirement, trace the specification to exact
+   published package fields, existing code and live connector evidence; test
+   actual package coverage (not only synthetic happy paths). Test with
+   official package and simulated accounts, commit and checkpoint.
    Section 08 next only after approval; route objective reserve and route
    spending/precious resources, then integrate remaining fit/model issues
    before acceptance in 11. No public release until explicit approval.
