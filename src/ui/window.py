@@ -1,4 +1,7 @@
 """Five-tab Ultra Lite shell; service-backed actions stay disabled until implemented."""
+from datetime import datetime, timezone
+import sqlite3
+
 from PySide6.QtCore import QByteArray, Qt
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFormLayout, QFrame,
     QHBoxLayout, QMainWindow, QPlainTextEdit, QPushButton, QRadioButton, QSpinBox,
@@ -24,9 +27,9 @@ def unavailable_button(text):
 
 
 class Window(QMainWindow):
-    def __init__(self, settings, logger):
+    def __init__(self, settings, logger, accounts=None):
         super().__init__()
-        self.settings, self.logger = settings, logger
+        self.settings, self.logger, self.accounts = settings, logger, accounts
         self.controls = {}
         self.setWindowTitle("Quartermaster Ultra Lite — development")
         self.setMinimumSize(680, 460)
@@ -49,6 +52,11 @@ class Window(QMainWindow):
         self.connection_header = label("Offline\nLast sync: never", "warning")
         row.addWidget(self.connection_header)
         outer.addWidget(header)
+        self.account_selector = SearchDropdown("Select saved account")
+        self.account_selector.setAccessibleName("Select saved account offline")
+        self.account_selector.selectionChanged.connect(self.select_saved_account)
+        self.account_selector.hide()
+        outer.addWidget(self.account_selector)
         nav = QFrame(objectName="navigation")
         bar = QHBoxLayout(nav)
         bar.setContentsMargins(12, 5, 12, 7)
@@ -71,6 +79,74 @@ class Window(QMainWindow):
         outer.addWidget(self.stack, 1)
         self.statusBar().showMessage(settings.warning or "Development foundation • no account data")
         self.navigate("Progress")
+        self.render_account()
+
+    def select_saved_account(self, key):
+        if self.accounts is None or key is None:
+            return
+        try:
+            self.accounts.select(key)
+        except (ValueError, OSError, sqlite3.Error):
+            self.statusBar().showMessage("Account selection failed; saved data retained.")
+        self.render_account()
+
+    def render_account(self):
+        """Reload the shared header and saved route stub after every profile change."""
+        if self.accounts is None:
+            return
+        try:
+            state = self.accounts.view()
+            summaries = self.accounts.summaries()
+        except (ValueError, OSError, sqlite3.Error):
+            self.statusBar().showMessage("Account storage unavailable; saved data retained.")
+            self.account_header.setText("Account data unavailable")
+            self.connection_header.setText("Storage error")
+            self.account_selector.hide()
+            self.clear_account_view()
+            return
+        self.account_selector.blockSignals(True)
+        options = []
+        for row in summaries:
+            title = f"{row['username'] or 'Unknown username'} · {row['region'].upper()}"
+            if any(other['account_key'] != row['account_key'] and other['region'] == row['region']
+                   and other['username'] == row['username'] for other in summaries):
+                title += f" ({row['account_key'][-6:]})"
+            options.append((title, row["account_key"]))
+        self.account_selector.set_options(options)
+        self.account_selector.set_current_data(state["account_key"] if state else None)
+        self.account_selector.setVisible(bool(options) and not self.accounts.connected)
+        self.account_selector.setEnabled(not self.accounts.connected)
+        self.account_selector.blockSignals(False)
+        if state is None:
+            self.statusBar().showMessage(self.settings.warning or "No saved account • live sync not available")
+            self.account_header.setText("Account: unavailable\nRegion: —")
+            self.connection_header.setText("Offline\nLast sync: never")
+            self.clear_account_view()
+            return
+        self.account_header.setText(f"{state['username'] or 'Unknown username'}\nRegion: {state['region'].upper()}")
+        stamp = datetime.fromtimestamp(state["last_sync"], timezone.utc).strftime("%d %b %Y %H:%M UTC")
+        self.connection_header.setText(("Connected" if state["live"] else "Offline • cached data") + "\nLast sync: " + stamp)
+        self.statusBar().showMessage(self.settings.warning or ("Connected account • engines unavailable" if state["live"] else "Cached account selected • live sync not available"))
+        self.clear_account_view()
+        progression = state["progression"]
+        if progression:
+            name = progression["target"].get("name")
+            title = name if isinstance(name, str) and name.strip() else "Saved target"
+            self.target_tank.setText("Target tank: " + title)
+            self.objective.setText("Saved progression loaded. Objective engine unavailable.")
+            self.route_steps.setText("Saved route loaded. Research path engine unavailable.")
+            self.recommendations.setText("Saved advice retained; recommendation engine unavailable.")
+
+    def clear_account_view(self):
+        self.progress_tank.setText("Current tank: unavailable")
+        self.target_tank.setText("Target tank: none selected")
+        self.objective.setText("No active route. Select a target in Calculator once tank data is available.")
+        self.next_objectives.setText("No objectives available.")
+        self.recommendations.setText("Account and configuration data unavailable.")
+        self.route_totals.setText("Estimated XP: —   |   Estimated credits: —")
+        self.route_steps.setText("No active progression route.")
+        self.calc_results.setText("No calculation yet.")
+        self.setup_results.setText("No setup calculated.")
 
     def navigate(self, page):
         self.stack.setCurrentWidget(self.pages[page])
@@ -283,7 +359,7 @@ class Window(QMainWindow):
             self.setting_status.setText("")
             self.setting_status.hide()
             self.logger.info("SETTINGS_UPDATED %s", "defaults" if reset else ", ".join(changes))
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, sqlite3.Error) as exc:
             self.setting_status.setText(str(exc))
             self.setting_status.show()
             self.logger.warning("SETTINGS_SAVE_FAILED")
@@ -314,6 +390,6 @@ class Window(QMainWindow):
     def closeEvent(self, event):
         try:
             self.settings.save(geometry=bytes(self.saveGeometry().toBase64()).decode("ascii"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, sqlite3.Error):
             self.logger.warning("WINDOW_STATE_NOT_SAVED")
         super().closeEvent(event)

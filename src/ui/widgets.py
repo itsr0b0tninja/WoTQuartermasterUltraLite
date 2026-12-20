@@ -105,6 +105,16 @@ class SearchDropdown(QPushButton):
             self.setText(next(name for name, data in self._options if data == self._selected))
         self._filter(self.search.text())
 
+    def set_current_data(self, data, *, notify=False):
+        match = next(((name, value) for name, value in self._options if value == data), None)
+        if match is None and data is not None:
+            raise ValueError("Unknown dropdown option")
+        changed = self._selected != data
+        self._selected = data
+        self.setText(match[0] if match else self.placeholder)
+        if changed and notify:
+            self.selectionChanged.emit(data)
+
     def current_data(self):
         return self._selected
 

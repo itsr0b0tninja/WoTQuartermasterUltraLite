@@ -24,10 +24,10 @@ class FoundationTests(unittest.TestCase):
             self.assertEqual(loaded.values["wallet_base"], 12)
             self.assertTrue(loaded.values["gold_enabled"])
             self.assertEqual(loaded.geometry, "geometry")
-            original = loaded.path.read_bytes()
+            original = loaded.db.preferences()
             with self.assertRaises(ValueError):
                 loaded.save({"wallet_base": -10})
-            self.assertEqual(loaded.path.read_bytes(), original)
+            self.assertEqual(loaded.db.preferences(), original)
             loaded.save(reset=True)
             self.assertEqual(Settings(root).values, DEFAULTS)
 

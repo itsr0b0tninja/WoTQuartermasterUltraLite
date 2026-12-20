@@ -1,13 +1,11 @@
 """Portable, independent Ultra Lite foundation, adapted from Lite's INI and log patterns."""
 from __future__ import annotations
 import configparser
-import io
 import logging
 from logging.handlers import RotatingFileHandler
-import os
 from pathlib import Path
 import sys
-import tempfile
+from .database import Database
 
 PRODUCT = "WoTQuartermasterUltraLite"
 VERSION = "1.0.0-dev"
@@ -39,19 +37,6 @@ def default_root():
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent / "UltraLiteData"
     return Path(__file__).resolve().parents[2] / "portable-ultralite"
-
-
-def atomic_text(path, value):
-    """Reuse Lite's atomic write pattern; never replace a partially written file."""
-    fd, name = tempfile.mkstemp(prefix="." + path.name + "-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as file:
-            file.write(value)
-            file.flush()
-            os.fsync(file.fileno())
-        os.replace(name, path)
-    finally:
-        Path(name).unlink(missing_ok=True)
 
 
 def validate(key, value):
@@ -86,14 +71,28 @@ def wallet_buffer(base, multiplier, ammunition_cost, consumables_cost):
 
 
 class Settings:
-    """Section 01 preference store. Section 02 will migrate shared preferences to the local DB."""
-    def __init__(self, root):
+    """Shared SQLite preferences, with a one-time, non-destructive Section 01 INI migration."""
+    def __init__(self, root, database=None):
         self.root = Path(root)
-        self.root.mkdir(parents=True, exist_ok=True)
-        self.path = self.root / "ultralite-settings.ini"
+        self.db = database or Database(self.root)
+        self.path = self.root / "ultralite-settings.ini"  # legacy migration input only
         self.values = DEFAULTS.copy()
         self.geometry = ""
         self.warning = ""
+        try:
+            saved, geometry = self.db.preferences()
+        except (ValueError, TypeError):
+            self.warning = "Stored preferences unreadable. Defaults in use. Restore defaults to replace."
+            return
+        if saved is not None:
+            try:
+                if not isinstance(saved, dict) or not isinstance(geometry, str):
+                    raise ValueError("Invalid stored preferences")
+                self.values = DEFAULTS | {key: validate(key, value) for key, value in saved.items()}
+                self.geometry = geometry
+            except (ValueError, TypeError):
+                self.warning = "Stored preferences unreadable. Defaults in use. Restore defaults to replace."
+            return
         if self.path.exists():
             try:
                 parser = configparser.ConfigParser(interpolation=None)
@@ -109,7 +108,11 @@ class Settings:
                 self.values = values
                 self.geometry = parser.get("Window", "geometry", fallback="")
             except (OSError, KeyError, ValueError, UnicodeError, configparser.Error):
-                self.warning = "Settings unreadable. Defaults in use; original retained. Restore defaults to replace."
+                self.warning = "Legacy settings unreadable. Defaults in use; original retained. Restore defaults to continue."
+                return
+        # Commit validated migrated preferences and geometry together. Keep the
+        # legacy file unchanged; a non-null DB preference row is the migration marker.
+        self.db.save_preferences(self.values, self.geometry)
 
     def save(self, changes=None, geometry=None, *, reset=False):
         values = DEFAULTS.copy() if reset else self.values.copy()
@@ -118,12 +121,9 @@ class Settings:
         if self.warning and not reset:
             raise ValueError(self.warning)
         geom = self.geometry if geometry is None else geometry
-        parser = configparser.ConfigParser(interpolation=None)
-        parser["Preferences"] = {key: str(value) for key, value in values.items()}
-        parser["Window"] = {"geometry": geom}
-        stream = io.StringIO()
-        parser.write(stream)
-        atomic_text(self.path, stream.getvalue())
+        if not isinstance(geom, str):
+            raise ValueError("Invalid window geometry")
+        self.db.save_preferences(values, geom)
         self.values, self.geometry, self.warning = values, geom, ""
 
 
