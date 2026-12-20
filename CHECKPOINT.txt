@@ -1,103 +1,108 @@
 WoTQuartermasterUltraLite — DEVELOPMENT CHECKPOINT
-2026-12-20 | Target: one complete v1.0.0 | Sections 01–04 source complete
+2026-12-20 | Target: one complete v1.0.0 | Sections 01–05 source integrated
 Authoritative specification:
 https://docs.google.com/document/d/13YTRweRlebJRRYJIUTucewc9Hlsq16B38qapY0ZvISI/edit
 Section 01 source: b32c6e5c6f1264aa20c3a4f461c83ee77508739c
 Section 02 source: 576af71908313b6f86bf379cdf9255d685a82da7
 Section 03 source: 64261b3090e8bc7ff2ef783d292d7eb49ae0dbe2
 Section 04 source: 3de0c429d8f28b6ca7ae6739d1e98caa5763d7fb
+Section 05 source: e262382423ba34ec5569c8eea585051d6300fc7e
 
 COMPLETED
 01: Python/PySide6 five-tab emerald/dark-grey shell, Progress default, settings,
-dynamic Rules, searchable dropdowns, geometry, bounded log, unavailable actions disabled.
-02: SQLite local state, one-time shared preference/geometry INI migration, Lite-compatible
-region+24-hex account identity, isolated snapshots and target/route/advice, offline
-account selection and cached header, transaction rollback and account guards.
-03: Reused Lite read-only QMPACK reader and official manifest/integrity checks.
-Local verified package registry (current/previous, downgrade/conflict protection).
-SQLite schema v2 migrates v1 without touching accounts/preferences. Separate static
-cache keyed by game version, revision, SHA-256 and cache format. Background extraction,
-atomic cache swap, generation fence, reuse on startup, invalidation on change.
-Caches catalogue, module contexts/configurations/load evidence, research edges/defaults,
-stock slot and fit profiles, exact crew file evidence and field modification definitions;
-vehicle-specific tree candidates and lazy cached exact turret/gun shell contexts.
-Reference nation/researchable tank and standalone all-tank selections are populated;
-garage-only selection uses saved normalized garage rows when available.
-04: Independent UltraLiteConnector source (Python 2.7 target) adapted from Lite's
-local INI/JSON, hashed accounts and atomic writer plus Full's relevant read-only
-research, vehicle, crew, inventory, discount and pricing APIs. Installation token,
-region, game version, session/revision/heartbeat and bounded payload validation.
-Garage-only 5s priority collector, 60s general garage/config/crew/depot scans in
-bounded batches; immediate priority on synced garage return. Manual request/ack/
-completion; no account polling during battle. Desktop persists sampled timestamps,
-quality (sync_quality), resource/ownership/priority domains and cached unavailable
-data. Settings region selector, connection/last-sync status, manual sync gating.
-Priority context accepts tank_ids (8), crew_ids (32), item_ids (64), watch_roster;
-UI provides target/first route step/selected setup tank when available. Later
-engines must supply outstanding objective/recommendation-specific watches.
-No external repos altered; no package binaries committed, no EXE or public release.
+Rules, searchable dropdowns, geometry, bounded log, unavailable actions disabled.
+02: SQLite isolated account data/targets/routes/advice, shared preferences,
+one-time INI migration, region+24-hex account identity, offline selection, rollback.
+03: Verified Lite QMPACK reader, manifest/current-previous registry, static SQLite
+compatibility cache (version/revision/digest/cache format); background atomic
+build and reuse; catalogue, module contexts/configs/load evidence, research edges,
+stock fit/slots, crew file/field trees, lazy exact turret/gun shell contexts.
+04: Independent read-only UltraLiteConnector source (Python 2.7 target) adapted
+from Lite INI/JSON/identity/atomic writer and Full relevant readers. Garage-only
+5s priority/60s bounded general polling, immediate synced garage return, manual
+request/ack/completion, no battle data/polling. Desktop session/account validation,
+source sample times, sync_quality, cached unavailable data, region/connection UI.
+Priority request: tank_ids (8), crew_ids (32), item_ids (64), watch_roster.
+05: Agreed 10 exact profiles incl category and attribute weights; independent
+shared persistence, 100% group validation, per-sub-role reset and cache invalidation.
+SQLite schema v3 migration preserves v1/v2 account/reference/preference data.
+Full suitability.py attribute extraction, matchmaking-relative equal-tier
+percentiles, tier IV heavy matchmaking exception, casemate substitution, neutral
+missing values and 75% minimum coverage. Stock seed -> one coherent peer per
+F2P vehicle -> final per-profile upgrade rank. No tier/class preference except
+artillery separation; nation/tier filters after scoring; account/wallet independent.
+Bulk historical module candidate cache keyed to reference/formula; score cache
+keyed to generation, profile digest, formula version and mode. All eight ordinary
+or two artillery sub-roles evaluated for direct tank. Background Calculator,
+top 5 selectable, direct selection, confirmed target saved for expected account
+with pending_route status. Preview/cancel never replace route; account/filter/
+profile/generation change invalidates preview; heartbeat does not clear it.
+Fully Configured remains default, but deliberately unavailable until Sections
+06–07 provide verified complete coherent configurations. Do not substitute
+Upgraded or fabricate bonuses. Suitability.configured_provider interface supports
+a future verified full candidate + seed, separate mode cache.
+Source reuse (read-only Full blobs): playstyles.py ff7b4edf310dfcb591e393278aed060b2cc0cd78;
+suitability.py f17bb3b74bcb684e2881d97b1d3043a85fed1d18.
+No changes to Full/Lite/shared DB; no packages or public releases.
 
 REAL PACKAGE VERIFIED
 WoTQuartermasterDB-2.4.2.2-r1.qmpack (27,095,040 bytes)
 SHA-256 ed95108b561e1da0aa17bdd14cea1ded408bed2303822c04b106d2f4ebd80b3b
 Manifest: https://github.com/itsr0b0tninja/WoTQuartermasterDB/blob/main/database.json
-Full integrity: 73 sections, 233 protected reference rules. 1,363 catalogue vehicles;
-429 F2P researchable candidates using observed identity, price, incoming research links
-and tier-I roots. Initial cache ~9–11s on Linux, ~26 MiB SQLite cache; repeat startup
-reuses cache, no background re-inflation during account polling.
-Actual package optional test input: save official database.json beside the official
-release QMPACK, set ULTRALITE_TEST_MANIFEST=/path/database.json.
-Development/offline import: python -m src.main --reference-package PATH --reference-manifest PATH
-Normal startup: python -m src.main (install requirements.txt). Package updater in 10.
+73 sections, 233 protected reference rules; 1,363 catalogue vehicles, all 429
+eligible F2P candidates reachable from tier-I roots; 10,410 recorded configuration
+previews (all load-limit unverified). Cache initial extraction ~8s on Linux,
+single-profile ranking ~0.8s; first eight-profile direct optimal ~5.6s after
+model extraction. Times indicative, not Windows performance acceptance.
+Test input: save official manifest/package together and set
+ULTRALITE_TEST_MANIFEST=/path/database.json.
+Development: python -m src.main --reference-package PATH --reference-manifest PATH
+Normal startup: python -m src.main (install requirements.txt).
 
 TESTS
-PASS: QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
-      with official fixture: 39/39; without it 36 pass, 3 fixture tests skip.
-PASS: compileall; actual package startup import and cache-reuse smoke restart.
-PASS: complete package deep verification, actual synthetic revision change and corrupt
-current fallback, cache rollback/fencing, schema migration, catalogue UI and garage filters.
-PASS: 11 additional connector tests: garage-only cadence, bounded scan, resume,
-request fencing, account switch/replay, manual gating/ack, invalid/stale/duplicate
-reports, unavailable persistence, actual collector envelope with simulated APIs.
-PASS: Python 2 grammar parse (not actual CPython2.7 compilation), desktop smoke.
-Linux source-level/simulated tests; Windows and real game acceptance deferred.
+PASS: QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -q
+      official fixture 52/52; without fixture 47 pass, 5 skip.
+13 new tests: exact category/selected group weights, independent save/reset,
+schema v2 migration, cross-tier/domain and missing-coverage safeguards,
+reference/profile cache invalidation, mode refusal of unverified candidates,
+all ten official-package rankings + filtered consistency and optimal roles,
+Calculator UI selection/confirmation/account switch/profile edits.
+PASS: compileall; Python2 grammar parse (not actual compiler); official package
+startup and repeat-cache smoke. Prior connector tests simulated game APIs.
 
 KNOWN / DEFERRED
-- Live connector source and desktop integration implemented; actual game readback,
-  patch compatibility, CPython2.7 build and Windows runtime performance unverified.
-  Component game_versions intentionally empty until verified; catalogue 2.4.2.2,
-  Lite previously listed 2.4.2.1. Field modification unlocked/selected status
-  remains unavailable (None); equipment slot, crew and resource API readback
-  must be validated. equipCoin is raw, not assumed experimental components.
-  Partial data is not authoritative; consult sync_quality and individual sample
-  timestamps; preserve unavailable prior observations as cached. No battle data.
-  App request/region INI generated by config_bytes; installation in Section 10.
-  Actual objective/depot-item/crew-specific watch wiring belongs to Sections 06–09.
-  5s/60s schedule checked in simulation, live timing not guaranteed.
-- Stock fit observations are historical, configuration load legality can be unverified.
-  Never present stock-only fitting or missing statistics as upgraded/fully configured proof.
-- Crew file evidence can omit secondary role decoding; generic VI–X field trees
-  retained but exact per-vehicle game-role mapping not assumed; Tier XI exact-name tree
-  candidates provided. Validate mapping, actual unlocked mods/slot status and complete
-  effects in 04–07. Real recommendation/score/route engines pending.
-- Base reference costs are not live quotes; unavailable values stay unavailable.
-- Section 10 handles official download/update/install workflow; local import now
-  exists for testing. No reference catalogue bundled in GitHub source.
-- Cache build is asynchronous; heavy extraction outside DB writer transaction.
-  Account selection/caches and shared weights must remain separate.
+- Module previews are provisional; actual load limits unavailable in all 10,410
+  reference configuration records. No proof of upgraded/complete fit yet; use
+  exact load evidence if available, otherwise mark uncertainty, never invent.
+  Multi-turret signatures not supported by reused extraction. Fully Configured
+  not operational yet. Cross-role score comparability uses same percentile
+  methodology but profile-specific peer representatives, not an absolute measure
+  of combat performance. Validate combined effects and real game in 06–07/11.
+- Actual game and Windows connector acceptance, slot/field-mod readback, Python2.7
+  build and performance pending. Component game_versions intentionally empty.
+  Raw equipCoin is not assumed experimental components. Partial observations
+  require sync_quality and sample times; prior data cached. 5/60s simulated only.
+- Crew file evidence may omit secondary roles; exact VI–X field tree mapping
+  unverified. Tier XI candidates exact-name. Stock fit observations not upgraded
+  proof. Base reference costs not live quotes.
+- No route or affordability/crew engine yet. Target saved with pending_route;
+  Sections 06–09 must wire account/route-specific watches, advice and completion.
+- Section 10 download/update/connector installation; Section 12 Windows build.
+  No packages in source. Publish only on separate explicit approval.
 
-NEXT — SECTION 05 (requires explicit authorisation)
-1. Read current specification and checkpoint; inspect Full/Lite existing score
-   formulas, all ten sub-role defaults, normalization and reference metrics.
-2. Reuse supported scoring logic with cached static compatibility evidence; do
-   not invent unavailable stats or imply stock fits are upgraded configurations.
-3. Implement ten independent role/sub-role profiles, custom weights and resets
-   with weight-dependent cache invalidation, Calculator filters/results and
-   target selection/confirmation boundary. Preserve account isolation and shared
-   preferences. Leave affordability, complete setup, route and crew engines to
-   their authorised sections; document dependencies.
-4. Test cross-tier/role comparisons, profile edits/reset, missing metrics, cache
-   invalidation and Calculator UI against official fixture; commit and checkpoint.
-   Do not begin Section 06 without approval.
-Final Windows EXE/connector through GitHub Actions after source integration;
-publish only with separate explicit approval.
+NEXT — SECTION 06 (requires explicit authorisation)
+1. Read spec, this checkpoint, Full/Lite fitting, configuration and prices code;
+   inspect actual QMPACK module, shell, fit, equipment/consumable/field definitions
+   and effect observations. Verify applicability/stacking and load legality.
+2. Implement coherent role-specific module + equipment + ammo + consumable +
+   field modification/slot options, Best and Available Tank Setup, and combined
+   affordability (wallet buffers, immediate objective funds, depot, currencies,
+   target-only precious resource policy). Use observed live quotes/quality,
+   never invent unsupported values; use existing suitability engine and provide
+   verified full candidate attributes only when evidence supports them.
+3. Integrate automatic/manual tank role/sub-role and garage filter; preserve active
+   progression. Section 07 supplies crew effects/target-bound named crew planning;
+   enable Fully Configured Calculator only after complete coherent model exists.
+4. Test cost/buffer boundaries, legal fits, coherent effects, unavailable inputs,
+   official reference and UI. Commit, checkpoint; do not start 07 without approval.
+Final Windows EXE/connector via GitHub Actions after source integration.
