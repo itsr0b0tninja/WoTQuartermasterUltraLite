@@ -46,7 +46,7 @@ class ReferenceTests(unittest.TestCase):
             d=Database(root)
             self.assertEqual(d.preferences(),({"wallet_base":123},"geometry"))
             with d.transaction(write=False) as conn:
-                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0],2)
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0],3)
                 self.assertEqual(conn.execute("SELECT username FROM accounts").fetchone()[0],"Alpha")
                 self.assertEqual(conn.execute("SELECT COUNT(*) FROM reference_cache").fetchone()[0],0)
 

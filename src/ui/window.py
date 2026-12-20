@@ -1,14 +1,17 @@
 """Five-tab Ultra Lite shell; service-backed actions stay disabled until implemented."""
 from datetime import datetime, timezone
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 
-from PySide6.QtCore import QByteArray, Qt
+from PySide6.QtCore import QByteArray, Qt, QTimer
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFormLayout, QFrame,
-    QHBoxLayout, QMainWindow, QPlainTextEdit, QPushButton, QRadioButton, QSpinBox,
+    QHBoxLayout, QMainWindow, QPlainTextEdit, QPushButton, QRadioButton, QSpinBox, QMessageBox,
     QStackedWidget, QVBoxLayout, QWidget)
 
 from ..core.foundation import (DEFAULTS, MAX_NUMBER, POLICIES, ROLES, VERSION,
                                 PRIORITY_SECONDS, GENERAL_SECONDS, rules)
+from ..core.playstyles import Profiles, DEFAULT_PROFILES, LABELS, key, digest
+from ..core.suitability import Suitability
 from .widgets import STYLE, SearchDropdown, label, panel, scroll_page
 
 PAGES = ("Progress", "Research Path", "Calculator", "Tank Setup", "Settings")
@@ -33,6 +36,17 @@ class Window(QMainWindow):
         self.connector = connector
         self.controls = {}
         self.reference_cache = None
+        self.scorer = None
+        self.profile_store = Profiles(settings.db)
+        self.score_executor = ThreadPoolExecutor(max_workers=1)
+        self.score_future = None
+        self.score_epoch = 0
+        self.score_timer = QTimer(self)
+        self.score_timer.setInterval(100)
+        self.score_timer.timeout.connect(self.finish_calculation)
+        self.result_rows = []
+        self.preview_account = None
+        self.preview_generation = None
         self.reference_vehicles = []
         self.garage_ids = None
         self.rendered_account_key = None
@@ -176,6 +190,9 @@ class Window(QMainWindow):
         self.account_selector.setEnabled(not self.accounts.connected)
         self.account_selector.blockSignals(False)
         if state is None:
+            if self.rendered_account_key is not None:
+                self.rendered_account_key=None
+                self.invalidate_calculation()
             self.statusBar().showMessage(self.settings.warning or "No saved account • live sync not available")
             self.account_header.setText("Account: unavailable\nRegion: —")
             self.connection_header.setText("Offline\nLast sync: never")
@@ -184,6 +201,7 @@ class Window(QMainWindow):
             return
         if self.rendered_account_key != state["account_key"]:
             self.rendered_account_key=state["account_key"]
+            self.invalidate_calculation()
             self.setup_tank.set_current_data(None)
         self.account_header.setText(f"{state['username'] or 'Unknown username'}\nRegion: {state['region'].upper()}")
         stamp = datetime.fromtimestamp(state["last_sync"], timezone.utc).strftime("%d %b %Y %H:%M UTC")
@@ -202,12 +220,14 @@ class Window(QMainWindow):
             name = progression["target"].get("name")
             title = name if isinstance(name, str) and name.strip() else "Saved target"
             self.target_tank.setText("Target tank: " + title)
-            self.objective.setText("Saved progression loaded. Objective engine unavailable.")
+            self.objective.setText("Target confirmed; route generation pending." if progression["target"].get("status")=="pending_route" else "Saved progression loaded. Objective engine unavailable.")
             self.route_steps.setText("Saved route loaded. Research path engine unavailable.")
             self.recommendations.setText("Saved advice retained; recommendation engine unavailable.")
 
     def set_reference(self, cache, note):
         self.reference_cache = cache
+        self.scorer = Suitability(cache) if cache is not None and hasattr(cache,"identity") else None
+        self.invalidate_calculation()
         if cache is None:
             self.reference_status.setText(note)
             self.reference_vehicles = []
@@ -232,6 +252,7 @@ class Window(QMainWindow):
         self.calc_tank.set_current_data(None)
         self.calc_tank.setEnabled(bool(candidates))
         self.refresh_setup_tanks()
+        self.update_calculator_controls()
 
     @staticmethod
     def tank_options(vehicles):
@@ -270,7 +291,6 @@ class Window(QMainWindow):
         self.recommendations.setText("Account and configuration data unavailable.")
         self.route_totals.setText("Estimated XP: —   |   Estimated credits: —")
         self.route_steps.setText("No active progression route.")
-        self.calc_results.setText("No calculation yet.")
         self.setup_results.setText("No setup calculated.")
 
     def navigate(self, page):
@@ -346,7 +366,7 @@ class Window(QMainWindow):
             tier_layout.addWidget(checkbox)
         form.addRow("Tiers", tiers)
         self.calc_config = choice(("Fully Configured", "Upgraded"))
-        form.addRow("Calculation mode", self.calc_config)
+
         self.calc_modes.addWidget(role_page)
         tank_page = QWidget()
         tank_form = QFormLayout(tank_page)
@@ -356,18 +376,179 @@ class Window(QMainWindow):
         self.calc_modes.addWidget(tank_page)
         self.by_role.toggled.connect(lambda checked: self.calc_modes.setCurrentIndex(0 if checked else 1))
         body.addWidget(self.calc_modes)
+        mode_form=QFormLayout()
+        mode_form.addRow("Calculation mode",self.calc_config)
+        body.addLayout(mode_form)
         self.calculate = unavailable_button("Calculate")
         body.addWidget(self.calculate)
-        body.addWidget(label("Calculation requires tank data and the scoring engine.", "muted"))
+        self.calc_note=label("Fully Configured scores require the configuration and crew engines.", "muted")
+        body.addWidget(self.calc_note)
         layout.addWidget(box)
         box, body = panel("Results")
         self.calc_results = label("No calculation yet.", "muted")
         body.addWidget(self.calc_results)
+        self.result_select=SearchDropdown("Select a result")
+        self.result_select.setEnabled(False)
+        self.result_select.selectionChanged.connect(lambda _:self.update_calculator_controls())
+        body.addWidget(self.result_select)
         self.confirm_target = unavailable_button("Confirm selected target")
         body.addWidget(self.confirm_target)
+        self.calculate.clicked.connect(self.start_calculation)
+        self.confirm_target.clicked.connect(self.confirm_calculation_target)
+        for signal in (self.by_role.toggled,self.calc_role.currentTextChanged,self.calc_subrole.currentTextChanged,
+                       self.nation.selectionChanged,self.calc_config.currentTextChanged):
+            signal.connect(lambda *_:self.invalidate_calculation())
+        for check in self.tiers.values():check.toggled.connect(lambda _:self.invalidate_calculation())
+        self.calc_tank.selectionChanged.connect(self.direct_tank_selected)
         layout.addWidget(box)
         layout.addStretch()
         return page
+
+    def invalidate_calculation(self):
+        self.score_epoch+=1
+        self.result_rows=[]
+        self.preview_account=None
+        self.preview_generation=None
+        self.result_select.set_options([])
+        self.result_select.set_current_data(None)
+        self.result_select.setEnabled(False)
+        self.calc_results.setText("No calculation yet.")
+        self.update_calculator_controls()
+
+    def update_calculator_controls(self):
+        if not hasattr(self,"calculate"):return
+        mode=self.calc_config.currentText()
+        ready=self.scorer is not None and self.scorer.available(mode)
+        busy=self.score_future is not None
+        self.calculate.setEnabled(ready and not busy and (any(c.isChecked() for c in self.tiers.values()) if self.by_role.isChecked() else self.calc_tank.current_data() is not None))
+        self.calc_note.setText("Historical module previews; load compatibility and incomplete attributes may be unverified." if mode=="Upgraded" else "Fully Configured: complete equipment, crew and field-modification calculations pending (Sections 06–07).")
+        self.confirm_target.setEnabled(bool(self.result_rows and self.preview_account and self.result_select.current_data() is not None and self.preview_account==self.rendered_account_key and not busy))
+
+    def direct_tank_selected(self, _):
+        self.invalidate_calculation()
+        if self.by_tank.isChecked() and self.calculate.isEnabled():self.start_calculation()
+
+    def start_calculation(self):
+        if not self.calculate.isEnabled():return
+        self.invalidate_calculation()
+        token=self.score_epoch
+        mode=self.calc_config.currentText()
+        scorer=self.scorer
+        try:self.pending_context=(token,self.rendered_account_key,scorer.generation(),mode)
+        except (ValueError,OSError):
+            self.calc_results.setText("Verified reference database unavailable.")
+            return
+        if self.by_role.isChecked():
+            profile=key(self.calc_subrole.currentText())
+            tiers={t for t,c in self.tiers.items() if c.isChecked()}
+            nation=self.nation.current_data()
+            self.score_future=self.score_executor.submit(scorer.top,profile,mode,tiers,nation)
+        else:
+            tank=self.calc_tank.current_data()
+            def single():
+                result=scorer.optimal(tank,mode)
+                return [result] if result else []
+            self.score_future=self.score_executor.submit(single)
+        self.calc_results.setText("Calculating matchmaking-relative suitability…")
+        self.update_calculator_controls()
+        self.score_timer.start()
+
+    def finish_calculation(self):
+        if self.score_future is None or not self.score_future.done():return
+        self.score_timer.stop()
+        future=self.score_future;self.score_future=None
+        token,account,generation,mode=self.pending_context
+        try:
+            rows=future.result()
+            if token!=self.score_epoch or self.scorer is None or generation!=self.scorer.generation():return
+            self.result_rows=rows
+            self.preview_account=account
+            self.preview_generation=generation
+            self.preview_mode=mode
+            self.calc_results.setText("\n".join(f"{i+1}. {r['name']} · Tier {r['tier']} · {r['nation'] or 'Unknown'} — {r['score']:.2f}/100 · {r['subrole']} · {r['coverage']:.0f}% coverage"+(" (provisional)" if r["provisional"] else "") for i,r in enumerate(rows)) if rows else "No eligible tanks with sufficient observed attributes.")
+            self.result_select.set_options([(f"{r['name']} — {r['score']:.2f}",r["id"]) for r in rows])
+            self.result_select.setEnabled(bool(rows))
+            if len(rows)==1:self.result_select.set_current_data(rows[0]["id"])
+        except Exception:
+            self.logger.warning("SUITABILITY_CALCULATION_FAILED",exc_info=True)
+            if token==self.score_epoch:self.calc_results.setText("Calculation unavailable. Check the shared database and profile weights.")
+        finally:self.update_calculator_controls()
+
+    def confirm_calculation_target(self):
+        if not self.confirm_target.isEnabled() or self.accounts is None:return
+        row=next((r for r in self.result_rows if r["id"]==self.result_select.current_data()),None)
+        if row is None:return
+        state=self.accounts.view()
+        account=self.preview_account
+        if not state or state["account_key"]!=account:return
+        try:
+            if self.preview_generation!=self.scorer.generation():self.invalidate_calculation();return
+        except (ValueError,OSError):
+            self.invalidate_calculation();return
+        epoch=self.score_epoch
+        text=f"Set {row['name']} as the active progression target for {state['username'] or 'this account'}? Existing route and advice will be replaced. Route calculation arrives in Section 08."
+        if QMessageBox.question(self,"Confirm progression target",text)!=QMessageBox.StandardButton.Yes:return
+        # The Accounts transaction checks the selected identity again.
+        try:
+            if epoch!=self.score_epoch or self.scorer is None or self.preview_generation!=self.scorer.generation():return
+            target={"tank_id":row["id"],"name":row["name"],"role":row["role"],"subrole":row["subrole"],
+                    "score":row["score"],"coverage":row["coverage"],"provisional":row["provisional"],
+                    "mode":self.preview_mode,"reference_generation":self.preview_generation,
+                    "profile_digest":digest(self.profile_store.get(key(row["subrole"]))),"status":"pending_route"}
+            self.accounts.save_progression(account,target,[],[])
+            self.render_account()
+            self.refresh_connector_priority()
+            self.statusBar().showMessage("Target saved; route generation pending.")
+        except (ValueError,OSError,sqlite3.Error):self.statusBar().showMessage("Target not saved; account or reference changed.")
+
+    def load_profile_groups(self):
+        group=self.profile_group
+        group.blockSignals(True)
+        group.clear()
+        try:
+            self.profile_current=self.profile_store.get(key(self.profile_picker.currentText()))
+            group.addItems(list(self.profile_current["groups"]))
+            self.profile_message.setText("Saved profile weights. Each group must total 100%; save before switching groups.")
+        except (ValueError,KeyError,sqlite3.Error):
+            self.profile_current=None
+            self.profile_message.setText("Saved profile unreadable. Restore this profile to repair.")
+        group.blockSignals(False)
+        self.load_profile_fields()
+
+    def load_profile_fields(self):
+        while self.profile_fields.rowCount():self.profile_fields.removeRow(0)
+        self.profile_spins={}
+        if self.profile_current is not None:
+            fields=self.profile_current["groups"].get(self.profile_group.currentText(),{})
+            for name,value in fields.items():
+                spin=QSpinBox();spin.setRange(0,100);spin.setSuffix("%");spin.setValue(value)
+                spin.valueChanged.connect(lambda _:self.update_profile_total())
+                self.profile_fields.addRow(LABELS.get(name,name),spin)
+                self.profile_spins[name]=spin
+        self.update_profile_total()
+
+    def update_profile_total(self):
+        total=sum(s.value() for s in self.profile_spins.values())
+        self.profile_total.setText(f"Group total: {total}%")
+        self.profile_save.setEnabled(bool(self.profile_spins) and total==100)
+
+    def save_profile_group(self):
+        try:
+            profile=key(self.profile_picker.currentText())
+            groups=self.profile_store.get(profile)["groups"]
+            groups[self.profile_group.currentText()]={name:spin.value() for name,spin in self.profile_spins.items()}
+            self.profile_store.save(profile,groups)
+            self.invalidate_calculation()
+            self.profile_current=self.profile_store.get(profile)
+            self.profile_message.setText("Profile group saved.")
+        except (ValueError,KeyError,sqlite3.Error):self.profile_message.setText("Profile not saved. Check weights and storage.")
+
+    def reset_profile(self):
+        try:
+            self.profile_store.reset(key(self.profile_picker.currentText()))
+            self.invalidate_calculation();self.load_profile_groups()
+            self.profile_message.setText("Selected sub-role restored to agreed defaults.")
+        except (ValueError,KeyError,sqlite3.Error):self.profile_message.setText("Restore failed; stored weights retained.")
 
     @staticmethod
     def change_subroles(combo, role):
@@ -464,7 +645,22 @@ class Window(QMainWindow):
         body.addWidget(self.reference_status)
         layout.addWidget(box)
         box, body = panel("Scoring profiles")
-        body.addWidget(label("Custom sub-role weights and individual resets will be available with the scoring engine.", "muted"))
+        self.profile_picker=choice([p["name"] for p in DEFAULT_PROFILES.values()])
+        self.profile_group=QComboBox()
+        profile_form=QFormLayout()
+        profile_form.addRow("Sub-role",self.profile_picker)
+        profile_form.addRow("Weight group",self.profile_group)
+        body.addLayout(profile_form)
+        self.profile_fields=QFormLayout();body.addLayout(self.profile_fields)
+        self.profile_total=label("");body.addWidget(self.profile_total)
+        self.profile_message=label("","muted");body.addWidget(self.profile_message)
+        self.profile_save=QPushButton("Save weight group");body.addWidget(self.profile_save)
+        reset_profile=QPushButton("Restore selected sub-role defaults");body.addWidget(reset_profile)
+        self.profile_picker.currentTextChanged.connect(lambda _:self.load_profile_groups())
+        self.profile_group.currentTextChanged.connect(lambda _:self.load_profile_fields())
+        self.profile_save.clicked.connect(self.save_profile_group)
+        reset_profile.clicked.connect(self.reset_profile)
+        self.load_profile_groups()
         layout.addWidget(box)
         box, body = panel("Rules")
         self.rules_view = QPlainTextEdit()
@@ -536,4 +732,6 @@ class Window(QMainWindow):
             self.settings.save(geometry=bytes(self.saveGeometry().toBase64()).decode("ascii"))
         except (OSError, ValueError, sqlite3.Error):
             self.logger.warning("WINDOW_STATE_NOT_SAVED")
+        self.score_timer.stop()
+        self.score_executor.shutdown(wait=False,cancel_futures=True)
         super().closeEvent(event)
