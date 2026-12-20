@@ -1,3 +1,4 @@
+from contextlib import closing
 import hashlib,io,json,logging,os,sqlite3,tempfile,unittest,zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -168,7 +169,7 @@ class OfficialUpdateTests(unittest.TestCase):
             old=ReferenceDatabase(root);self.assertEqual(old.load(),m)
             # Synthetic revision identity made from the verified native package.
             future=root/"future.qmpack";future.write_bytes(raw)
-            with sqlite3.connect(future) as conn:
+            with closing(sqlite3.connect(future)) as conn, conn:
                 ident=json.loads(conn.execute("SELECT value FROM manifest WHERE key='collector_identity'").fetchone()[0]);ident["revision"]=2
                 conn.execute("UPDATE manifest SET value=? WHERE key='collector_identity'",(json.dumps(ident),))
             m2=manifest_for(future,2);t.db=m2;t.payload=future.read_bytes()

@@ -1,3 +1,4 @@
+from contextlib import closing
 import logging
 import sqlite3
 import tempfile
@@ -194,7 +195,7 @@ class AccountTests(unittest.TestCase):
             conn.execute("PRAGMA user_version=99")
         with self.assertRaises(ValueError):
             Database(self.temp.name)
-        with sqlite3.connect(self.db.path) as conn:
+        with closing(sqlite3.connect(self.db.path)) as conn, conn:
             self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 99)
 
     def test_invalid_legacy_recovery_preserves_original(self):

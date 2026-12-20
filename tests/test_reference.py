@@ -1,3 +1,4 @@
+from contextlib import closing
 import glob
 import hashlib
 import json
@@ -37,7 +38,7 @@ class ReferenceTests(unittest.TestCase):
     def test_schema_one_migration_preserves_accounts_preferences(self):
         with tempfile.TemporaryDirectory() as root:
             path=Path(root)/"ultralite.sqlite3"
-            with sqlite3.connect(path) as conn:
+            with closing(sqlite3.connect(path)) as conn, conn:
                 for statement in SCHEMA:conn.execute(statement)
                 conn.execute("PRAGMA user_version=1")
                 conn.execute("INSERT INTO accounts VALUES (?,?,?,?,?)",("eu-"+"a"*24,"eu","Alpha",100,101))
@@ -156,7 +157,7 @@ class ActualPackageTests(unittest.TestCase):
     def test_03_actual_revision_change_invalidation_and_fallback(self):
         future=Path(self.temp.name)/"future.qmpack"
         shutil.copyfile(self.source,future)
-        with sqlite3.connect(future) as conn:
+        with closing(sqlite3.connect(future)) as conn, conn:
             ident=json.loads(conn.execute("SELECT value FROM manifest WHERE key='collector_identity'").fetchone()[0])
             ident["revision"]=2
             conn.execute("UPDATE manifest SET value=? WHERE key='collector_identity'",(json.dumps(ident),))

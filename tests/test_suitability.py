@@ -1,3 +1,4 @@
+from contextlib import closing
 import logging
 import os
 import tempfile
@@ -41,7 +42,7 @@ class ProfileTests(unittest.TestCase):
         import sqlite3
         with tempfile.TemporaryDirectory() as root:
             path=Path(root)/"ultralite.sqlite3"
-            with sqlite3.connect(path) as conn:
+            with closing(sqlite3.connect(path)) as conn, conn:
                 for statement in SCHEMA+REFERENCE_SCHEMA:conn.execute(statement)
                 conn.execute("PRAGMA user_version=2")
                 conn.execute("UPDATE app_state SET preferences=?",('{"wallet_base":123}',))
