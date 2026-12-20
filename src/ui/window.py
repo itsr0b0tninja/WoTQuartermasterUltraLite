@@ -137,8 +137,8 @@ class Window(QMainWindow):
         route=progression.get("route") or []
         # Section 08 supplies the first outstanding step in the persisted route.
         step=route[0] if isinstance(route,list) and route and isinstance(route[0],dict) else {}
-        ids=list(dict.fromkeys(x for x in [step.get("tank_id"),step.get("crew_source_tank_id"),target.get("tank_id"),self.setup_tank.current_data()]+[r.get("tank_id") for r in route] if type(x) is int and 0<x<=0xffffffff))[:8]
-        crew=list(dict.fromkeys(self.progress_crew_watch+self.setup_crew_watch))[:32]
+        ids=list(dict.fromkeys(x for x in [step.get("tank_id"),step.get("crew_source_tank_id"),target.get("tank_id"),self.setup_tank.current_data(),step.get("removal_tank_id")]+[r.get("tank_id") for r in route]+[r.get("removal_tank_id") for r in route] if type(x) is int and 0<x<=0xffffffff))[:8]
+        crew=list(dict.fromkeys([r["crew_id"] for r in route if type(r.get("crew_id")) is int]+self.progress_crew_watch+self.setup_crew_watch))[:32]
         # Roster changes are detected on the priority cadence; request newly
         # observed IDs as well as named recommendations, bounded to 32.
         if self.crew_roster_watch or self.setup_roster_watch:
@@ -256,7 +256,7 @@ class Window(QMainWindow):
         t=state["progression"]["target"]
         if t.get("status")=="completed":return None
         e=AccountEvidence(state,self.reference_cache.reference.active["game_version"])
-        return (self.route_epoch,self.reference_cache.identity(),state["account_key"],{k:v for k,v in t.items() if k not in ("status","route_meta","crew_source")},dict(self.settings.values),e.live,e.resources(),tuple(e.section(k) for k in ("research","ownership","combat_xp","garage","configuration","priority_configuration","depot","priority_prices","crew","priority_crew","barracks","other_resources")))
+        return (self.route_epoch,self.reference_cache.identity(),state["account_key"],{k:v for k,v in t.items() if k not in ("status","route_meta")},dict(self.settings.values),e.live,e.resources(),tuple(e.section(k) for k in ("research","ownership","combat_xp","garage","configuration","priority_configuration","depot","priority_prices","crew","priority_crew","barracks","other_resources")))
 
     def request_route(self,state):
         try:token=self.route_identity(state)
@@ -299,6 +299,9 @@ class Window(QMainWindow):
             if r.get("kind")=="research":bits.append(number(xp)+" XP remaining")
             elif cost:bits.append(number(cost)+" credits")
             if r.get("conditional"):bits.append("verify in game")
+            if r.get("forecast"):bits.append("forecast; recalculate on acquisition")
+            for currency,amount in (r.get("cost") or {}).items():
+                if currency!="credits" and amount:bits.append(number(amount)+" "+("bonds" if currency=="crystal" else currency))
             return " — ".join(bits)
         if t.get("status")=="completed":
             self.objective.setText("Target prepared; remaining improvements saved to TXT.")
@@ -819,6 +822,7 @@ class Window(QMainWindow):
                       "Immediate objective reserve: "+coins(None if p["limits"]["objective_reserved"] is None else {"credits":p["limits"]["objective_reserved"]})]
             for row in p["rows"]:
                 lines.append(f"{row['category']} — {row['name']} ×{row['count']} | mounted {row['mounted']}, included {row['included']}, depot {row['depot']}, buy {row['purchase']} | {coins(row['cost'])} ({row['price_source']})")
+                for removal in row.get("removals",[]):lines.append("  Demount from "+removal["name"]+" | "+("1 kit" if removal["kits"] else coins(removal["fee"])))
                 if row.get("upgrade"):lines.append("  Upgrade from depot: "+row["upgrade"]["name"]+" | "+coins(row["upgrade"]["cost"]))
             lines.extend(p["blocked"]+p["unknown"])
         else:

@@ -72,6 +72,20 @@ class ConnectorTests(unittest.TestCase):
         self.publish();self.clock+=26;self.c.poll();self.assertFalse(self.c.ready())
         self.advance();self.s["status"]="outside_garage";self.publish()
         self.assertFalse(self.c.ready())
+    def test_native_transaction_quote_validation(self):
+        from src.core.connector import validate_domain
+        row={"tank_id":1,"inventory_id":17,"equipment":[{"id":8,"name":"Equipment"}],
+             "equipment_removals":[{"id":8,"free":False,"kit":True,"cost":{"gold":10}}],
+             "research_quotes":[{"target_id":2,"xp_raw":100,"prerequisite_ids":[3],"blueprint_adjusted_xp":80,
+                 "creation":[{"fragments":1,"universal":6,"national":{"5":2},"xp":60},{"fragments":2,"universal":12,"national":{"5":4},"xp":40}]}]}
+        validate_domain("priority_configuration",{"1":row},"2.4.2.2",1000.)
+        bad=copy.deepcopy(row);bad["equipment_removals"][0]["id"]=9
+        with self.assertRaises(ValueError):validate_domain("priority_configuration",{"1":bad},"2.4.2.2",1000.)
+        bad=copy.deepcopy(row);bad["research_quotes"][0]["creation"][1]["national"]={"5":1}
+        with self.assertRaises(ValueError):validate_domain("priority_configuration",{"1":bad},"2.4.2.2",1000.)
+        bad=copy.deepcopy(row);bad["research_quotes"][0]["creation"][1]["xp"]=81
+        with self.assertRaises(ValueError):validate_domain("priority_configuration",{"1":bad},"2.4.2.2",1000.)
+
     def test_duplicate_keys(self):
         self.publish();self.path.write_text('{"status":"garage","status":"stopped"}')
         self.c.poll();self.assertFalse(self.c.ready())

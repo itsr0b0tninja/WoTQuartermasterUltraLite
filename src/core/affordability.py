@@ -97,6 +97,37 @@ class AccountEvidence:
         cost=money(base)
         return (cost,"reference") if cost else (None,"unavailable")
 
+    def removal_sources(self,tank):
+        """Same-account owned, identified slots only; priority beats old general.
+        Never infer removability from equipment class or use a stale ownership ID.
+        """
+        membership=self.section("ownership")
+        if not isinstance(membership,dict) or not isinstance(membership.get("inventory_ids"),list):return []
+        general=self.section("configuration") or {};priority=self.section("priority_configuration") or {}
+        rows={r.get("tank_id"):r for r in general.get("rows",[]) if isinstance(r,dict)}
+        rows.update({r.get("tank_id"):r for r in priority.values() if isinstance(r,dict)})
+        out=[]
+        for tid,row in rows.items():
+            if row.get("inventory_id") not in membership["inventory_ids"]:continue
+            eq=row.get("equipment");quotes=row.get("equipment_removals")
+            if not isinstance(eq,list) or not isinstance(quotes,list):continue
+            for slot,q in enumerate(quotes):
+                if not isinstance(q,dict) or slot>=len(eq) or not isinstance(eq[slot],dict) or eq[slot].get("id")!=q.get("id"):continue
+                out.append({**q,"tank_id":tid,"slot":slot,"name":row.get("name") or str(tid),"destination":tid==tank})
+        return out
+
+
+def item_quote(evidence,item):
+    """An explicit native zero-credit shell price is real (tier-I and some
+    stock guns); zero-only prices for non-shell/non-sale items stay unknown.
+    """
+    q,source=evidence.quote(item["id"],item.get("base"),vehicle=item["category"]=="vehicle") if item["category"]=="vehicle" else evidence.quote(item["id"],item.get("base"))
+    base=item.get("base")
+    if q is None and item["category"]=="ammunition" and item.get("shop") is True and isinstance(base,dict) and base.get("credits")==0 and all(v in (None,0) for v in base.values()):
+        return {"credits":0},"reference zero shell"
+    return q,source
+
+
 def installed_quantities(vehicle):
     """Only the selected tank's observed installed items, never steal from others."""
     if not isinstance(vehicle,dict):return {}
@@ -118,7 +149,7 @@ def installed_quantities(vehicle):
             if isinstance(item,dict) and count(item.get("id")) is not None:result[k]={item["id"]:1}
     return result
 
-def evaluate(items,evidence,settings,limits,*,installed=None,included=None):
+def evaluate(items,evidence,settings,limits,*,installed=None,included=None,precious=True):
     """Price a whole bundle, consuming each installed/depot unit at most once.
     Each item: id/category/count/base/name/shop; included marks stock delivered
     with a separately priced tank purchase. Unknown ownership is conservative.
@@ -126,6 +157,30 @@ def evaluate(items,evidence,settings,limits,*,installed=None,included=None):
     installed={k:dict(v) for k,v in (installed or {}).items()}
     included=set(included or ());stock={};total=Counter();rows=[];unknown=[];blocked=[]
     estimates=not evidence.live
+    other=evidence.section("other_resources") if hasattr(evidence,"section") else None
+    kits=(other or {}).get("demount_kits")
+    remaining_kits=sum(kits.values()) if isinstance(kits,dict) and all(count(v) is not None for v in kits.values()) else 0
+    removals=set();kit_used=0
+    wallet=evidence.resources()
+    def demount(q):
+        nonlocal remaining_kits,kit_used
+        if not isinstance(q,dict):return None
+        identity=(q.get("tank_id"),q.get("slot"),q.get("id"))
+        if identity in removals:return None
+        fee=None;kit=0
+        if q.get("free") is True:fee={}
+        elif precious and q.get("kit") is True and remaining_kits>0:
+            fee={};kit=1
+        else:
+            raw=q.get("cost");fee=money(raw)
+            if isinstance(raw,dict) and raw and any(v==0 for v in raw.values()) and not any(v for v in raw.values() if v is not None):fee={}
+            if fee is None:return None
+            if set(fee)-{"credits","gold","crystal","equipCoin"} or not precious and "equipCoin" in fee:return None
+            balances={"credits":limits.get("credits"),"gold":max(0,wallet.get("gold",0)-settings["gold_buffer"]) if settings["gold_enabled"] else 0,
+                      "crystal":wallet.get("bonds"),"equipCoin":(other or {}).get("equipCoin")}
+            if any(count(balances[k]) is None or total[k]+v>balances[k] for k,v in fee.items()):return None
+        removals.add(identity);remaining_kits-=kit;kit_used+=kit
+        return {**q,"fee":fee,"kits":kit}
     for item in items:
         category=item["category"];mid=item["id"];qty=count(item["count"])
         if qty is None or qty<=0:raise ValueError("Invalid proposed quantity")
@@ -140,7 +195,19 @@ def evaluate(items,evidence,settings,limits,*,installed=None,included=None):
         used=min(need,depot or 0)
         if depot is not None:stock[key]-=used
         buy=need-used
-        transaction=None
+        transaction=None;actions=[]
+        if item.get("remove_for_slot"):
+            removed=demount(item["remove_for_slot"])
+            if removed is None:blocked.append(item["name"]+": no permitted demount transaction")
+            else:
+                actions.append(removed)
+                total.update(removed["fee"])
+        transfer=None
+        if buy and category=="equipment" and precious:
+            for q in item.get("transfer_sources",[]):
+                candidate=demount(q)
+                if candidate is not None:
+                    transfer=candidate;actions.append(candidate);buy-=1;total.update(candidate["fee"]);break
         # When the desired tier cannot be mounted from stock, price the exact
         # upgrade action on a held predecessor before proposing acquisition.
         # A predecessor is consumed only once; no hypothetical direct shop buy.
@@ -153,7 +220,7 @@ def evaluate(items,evidence,settings,limits,*,installed=None,included=None):
                     stock[source_key]-=1
                     transaction={"source":source_id,"name":upgrade["name"],"cost":q}
                     break
-        quote,source=evidence.quote(mid,item.get("base"),vehicle=category=="vehicle")
+        quote,source=item_quote(evidence,item)
         if transaction:quote,source=transaction["cost"],"reference_upgrade"
         reasons=[]
         if buy and not transaction and item.get("shop") is False:reasons.append("Not a verified direct shop purchase")
@@ -165,14 +232,14 @@ def evaluate(items,evidence,settings,limits,*,installed=None,included=None):
         for k,v in cost.items():total[k]+=v
         blocked.extend(item["name"]+": "+reason for reason in reasons)
         rows.append({**item,"mounted":mounted,"included":delivered,"depot":used,"purchase":buy,"unit_quote":quote,
-                     "price_source":source,"cost":cost if not buy or quote else None,"reasons":reasons,"upgrade":transaction})
+                     "price_source":source,"cost":cost if not buy or quote else None,"reasons":reasons,"upgrade":transaction,"removals":actions,"transfer":transfer})
     resources=evidence.resources()
     # The XML upgrade transaction and the connector wallet use the same raw
     # equipCoin currency. No conversion or interpretation as a different balance.
     other=evidence.section("other_resources") if hasattr(evidence,"section") else None
     component_balance=count((other or {}).get("equipCoin"))
     available={"credits":limits.get("credits"),"gold":max(0,resources["gold"]-settings["gold_buffer"]) if settings["gold_enabled"] and "gold" in resources else 0 if not settings["gold_enabled"] else None,
-               "crystal":resources.get("bonds"),"eventCoin":0,"bpcoin":0,"equipCoin":component_balance if any(r.get("upgrade") for r in rows) else 0}
+               "crystal":resources.get("bonds"),"eventCoin":0,"bpcoin":0,"equipCoin":component_balance if any(r.get("upgrade") or any("equipCoin" in a["fee"] for a in r.get("removals",[])) for r in rows) else 0}
     for k,v in total.items():
         balance=available.get(k)
         if balance is None:unknown.append(k+": available balance or reserve unavailable")
@@ -181,14 +248,14 @@ def evaluate(items,evidence,settings,limits,*,installed=None,included=None):
     return {"rows":rows,"total":dict(total),"limits":limits,"free_xp_available":remaining_xp,
             "unknown":list(dict.fromkeys(unknown)),"blocked":list(dict.fromkeys(blocked)),
             "affordable":False if blocked else None if unknown else True,
-            "quality":"estimate" if estimates else "live_quote"}
+            "quality":"estimate" if estimates else "live_quote","demount_kits":kit_used}
 
 def replenishment(evidence,items):
     """Full ammo + full consumables, even if depot/installed items cover purchases."""
     amount=0;sources=set()
     for item in items:
         if item["category"] not in ("ammunition","consumables"):continue
-        q,src=evidence.quote(item["id"],item.get("base"));sources.add(src)
+        q,src=item_quote(evidence,item);sources.add(src)
         if q is None or set(q)!={"credits"}:return None,"unavailable"
         amount+=q["credits"]*item["count"]
     return amount,"live_quote" if sources=={"live"} else "estimate"

@@ -44,6 +44,25 @@ class ModTests(unittest.TestCase):
         with patch.dict(sys.modules,{"gui.shared.gui_items":types.SimpleNamespace(GUI_ITEM_TYPE=types.SimpleNamespace(VEHICLE=1)),"items":types.SimpleNamespace(getTypeOfCompactDescr=lambda cd:1 if cd==17 else 2)}):
             self.assertEqual(m.research_quotes(items,veh,m.Probe()),[{"target_id":17,"xp_raw":100,"prerequisite_ids":[9],"blueprint_adjusted_xp":50}])
 
+    def test_native_creation_and_removal_quotes(self):
+        m=self.mod
+        bp=types.SimpleNamespace(isSynced=lambda:True,isBlueprintsAvailable=lambda:True,
+          getBlueprintData=lambda cd,t:types.SimpleNamespace(canConvert=True),
+          getBlueprintCount=lambda cd,t:(1,4),getRequiredIntelligenceAndNational=lambda t:(3,10),
+          getConvertibleFragmentCount=lambda cd,t:2,getIntelligenceCount=lambda:20,
+          getNationalAllianceFragments=lambda cd,t:{5:3,3:6},getNationalRequiredOptions=lambda cd,t:{5:3,3:6.0},
+          getBlueprintDiscount=lambda cd,t,n:n*25,calculateCost=lambda raw,discount:raw*(100-discount)//100)
+        items=types.SimpleNamespace(blueprints=bp,stats=types.SimpleNamespace(unlocks=set()))
+        self.assertEqual(m.blueprint_creation_quotes(items,17,8,100,75),[
+            {'fragments':1,'universal':10,'national':{'5':3},'xp':50},
+            {'fragments':2,'universal':20,'national':{'5':3,'3':6},'xp':25}])
+        device=types.SimpleNamespace(intCD=9,isRemovable=False,canUseDemountKit=True,mayRemove=lambda veh:(True,None),
+            getRemovalPrice=lambda proxy:types.SimpleNamespace(price={'gold':10}))
+        quote=m.equipment_removal_quote(items,object(),device)
+        self.assertEqual(quote['cost']['gold'],10);self.assertTrue(quote['kit'])
+        device.mayRemove=lambda veh:(False,'unavailable')
+        self.assertIsNone(m.equipment_removal_quote(items,object(),device))
+
     def test_garage_only_priority_and_resume(self):
         self.tick(30);self.assertEqual(self.cache_reads,0);self.assertEqual(self.calls,[])
         self.assertEqual(self.snapshot()["status"],"outside_garage")

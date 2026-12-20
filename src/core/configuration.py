@@ -9,7 +9,7 @@ from .suitability import signature
 from .crew import CrewService,crew_projection,training_budget
 from .configuration_rules import FieldTrees, vehicle_filter, kpis, project, merit, currency, numeric, field_budget
 from .playstyles import key
-from .affordability import AccountEvidence, installed_quantities, evaluate, loadout_buffer, spending_limits, money
+from .affordability import AccountEvidence, installed_quantities, evaluate, loadout_buffer, spending_limits, money, count
 
 MODULES=(("chassis","chassis"),("engine","engines"),("radio","radios"),("fuelTank","fuelTanks"),("turret","turrets"),("gun","guns"))
 NORMAL_CONSUMABLES={"handExtinguishers","autoExtinguishers","smallMedkit","largeMedkit","smallRepairkit","largeRepairkit"}
@@ -196,7 +196,7 @@ class SetupReference:
                     variants.append(((u-base)*n/capacity,bundle(a.items())))
         return sorted(variants,key=lambda x:-x[0])
 
-def fitting_sets(items,entries,slots,weights,*,mounted=None,allow_new=True,beam=30,attrs=None,vehicle=None,upgraded=False):
+def fitting_sets(items,entries,slots,weights,*,mounted=None,allow_new=True,beam=30,attrs=None,vehicle=None,upgraded=False,removal_quotes=None):
     """Bounded alternatives, retain occupied slots (no assumed demount cost)."""
     lookup={i["id"]:i for i in items};allowed={(r["slot"],r["item_id"]) for r in entries if r["category"]=="equipment" and r["allowed"]}
     choices=[(0.,[])]
@@ -212,8 +212,9 @@ def fitting_sets(items,entries,slots,weights,*,mounted=None,allow_new=True,beam=
         if existing:
             mid=existing.get("id");item=lookup.get(mid,dict(id=mid,name=str(mid),category="equipment",count=1,shop=False))
             opts=[(utility(item,categories),{**item,"slot":index,"slot_categories":categories,"retained":True})]
-            if allow_new and item.get("removable"):
-                opts.extend((utility(i,categories),{**i,"slot":index,"slot_categories":categories,"free_removal":mid}) for i in items if i["id"]!=mid and (index,i["id"]) in allowed and (not upgraded or vehicle_filter(i.get("filter"),vehicle) is True) and utility(i,categories)>0)
+            removal=(removal_quotes or {}).get(index)
+            if allow_new and (item.get("removable") or removal):
+                opts.extend((utility(i,categories),{**i,"slot":index,"slot_categories":categories,"free_removal":mid if not removal else None,"remove_for_slot":removal}) for i in items if i["id"]!=mid and (index,i["id"]) in allowed and (not upgraded or vehicle_filter(i.get("filter"),vehicle) is True) and utility(i,categories)>utility(item,categories)+1e-9)
         else:
             opts=[(0.,None)]
             if allow_new:
@@ -225,6 +226,12 @@ def fitting_sets(items,entries,slots,weights,*,mounted=None,allow_new=True,beam=
         cheap=sorted(expanded,key=lambda x:(price(x[1]),-x[0],-len(x[1])))
         choices=list({tuple(i["id"] for i in r):(s,r) for s,r in high[:beam]+cheap[:beam]}.values())
     return sorted(choices,key=lambda x:(-x[0],-len(x[1])))
+
+def no_fit_slots(vehicle,compat,native,entries):
+    """The published tier-I vehicle contexts have zero slots and no stock
+    fit profile. Do not treat other absent fit observations as zero slots.
+    """
+    return bool(vehicle and vehicle.get("tier")==1 and native.get("slots")==[] and compat.get("fit_profile") is None and not entries)
 
 def consumable_sets(items,entries,weights=None,attrs=None):
     allowed={(r["slot"],r["item_id"]) for r in entries if r["category"]=="consumables" and r["allowed"]}
@@ -243,10 +250,51 @@ def consumable_sets(items,entries,weights=None,attrs=None):
         sets.append((score,[{**i,"slot":s} for s,i in zip(slots,rows)]))
     return sorted({tuple(sorted(i["id"] for i in rows)):(score,rows) for score,rows in sets}.values(),key=lambda x:-x[0])
 
+def partial_loadout(candidate,evidence,settings,installed,precious):
+    """When a complete basket is unaffordable, keep the full replenishment
+    reserve and select a feasible subset of one coherent fitted candidate.
+    Use exact depot quantities first; split ammunition into affordable counts.
+    The result is a bounded best-feasible estimate, not a global optimum.
+    """
+    budget=candidate["priced"]["limits"];buffer=candidate["buffer"]
+    if count(budget.get("credits")) is None or buffer is None:return None
+    original=candidate["items"];chosen=[];unverified=[]
+    actual_equipment=set(installed.get("equipment",{}));desired_equipment={i["id"] for i in original if i["category"]=="equipment"}
+    def price(items):return evaluate(items,evidence,settings,budget,installed=installed,precious=precious)
+    order={"vehicle":0,"chassis":0,"engine":0,"radio":0,"fuelTank":0,"turret":0,"gun":0,"ammunition":1,"consumables":2,"equipment":3}
+    for item in sorted(original,key=lambda i:order.get(i["category"],4)):
+        # Fixed current modules should never be purchased in this fallback.
+        if order.get(item["category"],4)==0:
+            if installed.get(item["category"],{}).get(item["id"],0)<item["count"]:return None
+            chosen.append(item);continue
+        # If a candidate would replace mounted equipment, do not apply
+        # a partial equipment subset that could leave conflicts in other slots.
+        # Retained-compatible candidates are independently considered.
+        if item["category"]=="equipment" and actual_equipment-desired_equipment and item["id"] not in actual_equipment:continue
+        trial=price(chosen+[item])
+        if trial["affordable"] is True:chosen.append(item);continue
+        if trial["unknown"]:unverified.extend(trial["unknown"])
+        if item["category"]=="ammunition":
+            low=0;high=item["count"]
+            while low<high:
+                mid=(low+high+1)//2
+                if price(chosen+[{**item,"count":mid}])["affordable"] is True:low=mid
+                else:high=mid-1
+            if low:chosen.append({**item,"count":low})
+    priced=price(chosen)
+    if priced["affordable"] is not True:return None
+    # Rank by battle-readiness first, then role-aligned coherent equipment.
+    # Current installed items that are not selected are retained, not destroyed.
+    totals=lambda c:sum(i["count"] for i in chosen if i["category"]==c)
+    return {**candidate,"items":chosen,"priced":priced,"complete":False,"partial_target":True,
+            "unverified_partial":list(dict.fromkeys(unverified)),
+            "partial_rank":(totals("ammunition"),totals("consumables"),totals("equipment"),candidate.get("projected_score") or candidate["score"]),
+            "notes":candidate["notes"]+["Partial role setup within the full-loadout reserve; unavailable improvements deferred."]}
+
 class SetupService:
     def __init__(self,cache,scorer):
         self.cache=cache;self.scorer=scorer;self.ref=SetupReference(cache);self.crew=CrewService(cache,scorer.profiles)
-    def calculate(self,tank,subrole,mode,settings,state=None,*,route_preparation=False,allowed_signature=None,minimum_buffer=None,precious=True):
+    def calculate(self,tank,subrole,mode,settings,state=None,*,route_preparation=False,allowed_signature=None,minimum_buffer=None,precious=True,partial_target=False):
         if mode not in ("Best","Available"):raise ValueError("Unknown setup mode")
         vehicle=self.cache.get("vehicle",tank)
         if not vehicle:raise ValueError("Unknown tank")
@@ -268,7 +316,7 @@ class SetupService:
         owned=isinstance(live,dict) and live.get("inventory_id") is not None
         progress=(state or {}).get("progression") or {};route=progress.get("route") or [];step=route[0] if route and isinstance(route[0],dict) else {}
         active=bool(progress.get("target") and progress["target"].get("status")!="completed");active_buffer=step.get("wallet_buffer");objective=step.get("credit_cost")
-        # Until Section 08 supplies the route reserve, active-route spending is unknown.
+        # Active route reserve is supplied by the progression engine; until its first verified calculation spending is unknown.
         notes=["Module score is a historical preview; ordinary supported equipment and field KPIs are composed into an advisory performance projection, not live combined-stat proof.",
                "Ammo compares observed penetration and velocity while preserving the reference special-purpose allocation; planner considers up to 30% replacement. Crew food has a documented crew-level benefit; exact conversion into vehicle statistics remains unverified.",
                "Available retains non-free-removable equipment unless a verified removal transaction is supplied. Depot bounty/experimental upgrades use captured upgrade prices and the exact native currency."]
@@ -279,7 +327,7 @@ class SetupService:
         if vehicle["tier"]>=6:notes.append("Field modification plan and unlock costs shown separately; live unlocked/purchased state is not exposed by the connector yet.")
         special=[i["name"] for i in cat["items"]["consumables"] if i["internal"] not in NORMAL_CONSUMABLES and any(r["category"]=="consumables" and r["allowed"] and r["item_id"]==i["id"] for r in entries)]
         if special:notes.append("Stock-fit food/fuel alternatives (food crew-level conversion unverified): "+", ".join(special))
-        fallback=None;partial=None;selected=None;best_result=None;best_key=None
+        fallback=None;partial=None;selected=None;best_result=None;best_key=None;partial_candidates=[];retained_candidates=[]
         for option in options:
             sig=signature(option["modules"])
             if not sig:continue
@@ -291,6 +339,8 @@ class SetupService:
             actual_capacity=(live or {}).get("ammo_capacity") if available and owned and ((live.get("modules") or {}).get("gun") or {}).get("id")==sig[5] and ((live.get("modules") or {}).get("turret") or {}).get("id")==sig[4] else None
             ammo_choices=self.ref.ammunition(native,option["modules"],weights,extra_ammo,actual_capacity)
             cs=consumable_sets(cat["items"]["consumables"],entries,weights,attrs)
+            zero_slots=no_fit_slots(vehicle,c,native,entries)
+            if zero_slots:cs=[(0.,[])]
             mounted=live.get("equipment") if available and owned else None
             allow_new=not available or (known_unowned or owned and isinstance(mounted,list) and len(mounted)==len(slots) and all(i is None or i.get("id") in {e["id"] for e in cat["items"]["equipment"]} for i in mounted))
             # Actual mounted slot categories override stock observations for Available.
@@ -307,10 +357,17 @@ class SetupService:
             equip_items=[{**i,"vehicle_class":vehicle["class"],"stationary":p["name"] in ("Passive Scout","Concealed Sniper","Defensive Fighter")} for i in cat["items"]["equipment"]]
             if not precious:
                 equip_items=[{**i,"upgrade_sources":[u for u in i.get("upgrade_sources",[]) if "equipCoin" not in u.get("cost",{})]} for i in equip_items]
+            removal_quotes={}
+            if available and owned and hasattr(evidence,"removal_sources"):
+                transfers={}
+                for removal in evidence.removal_sources(tank):
+                    if removal["destination"]:removal_quotes[removal["slot"]]=removal
+                    elif precious:transfers.setdefault(removal["id"],[]).append(removal)
+                equip_items=[{**i,"transfer_sources":transfers.get(i["id"],[])} for i in equip_items]
             if available and (known_unowned or owned) and evidence.resources():
                 mounted_ids={i["id"] for i in (mounted or []) if i}
                 def obtainable(i):
-                    if i["id"] in mounted_ids or (evidence.depot("equipment",i["id"]) or 0)>0:return True
+                    if i["id"] in mounted_ids or (evidence.depot("equipment",i["id"]) or 0)>0 or i.get("transfer_sources"):return True
                     if any((evidence.depot("equipment",u["id"]) or 0)>0 for u in i.get("upgrade_sources",[])):return True
                     if not i["shop"]:return False
                     quote,_=evidence.quote(i["id"],i["base"])
@@ -319,7 +376,7 @@ class SetupService:
                     if quote.get("crystal",0)>evidence.resources().get("bonds",0):return False
                     return True
                 equip_items=[i for i in equip_items if obtainable(i)]
-            equipment=[a for variant in slot_variants for a in fitting_sets(equip_items,entries,variant,weights,mounted=mounted,allow_new=allow_new,attrs=attrs,vehicle=vehicle,upgraded=not stock_fit)]
+            equipment=[a for variant in slot_variants for a in fitting_sets(equip_items,entries,variant,weights,mounted=mounted,allow_new=allow_new,attrs=attrs,vehicle=vehicle,upgraded=not stock_fit,removal_quotes=removal_quotes)]
             equipment.sort(key=lambda a:-a[0])
             included={(cat,mid) for (cat,_),mid in zip(MODULES,signature(stock) or ())} if known_unowned else set()
             tank_item=[dict(id=tank,name=vehicle["name"],category="vehicle",count=1,base=vehicle["base_buy"],unlock=True)] if known_unowned else []
@@ -333,10 +390,10 @@ class SetupService:
                     if minimum_buffer is not None and selected_buffer is not None:selected_buffer=max(selected_buffer,minimum_buffer)
                     limits=spending_limits(settings,evidence.resources().get("credits"),selected_buffer,
                                            active=active,active_buffer=active_buffer,objective_cost=objective)
-                    priced=evaluate(items,evidence,settings,limits,installed=installed,included=included) if available else None
-                    complete=bool(ammo is not None and cs and len(eq)==len(slots) and entries and (stock_fit or all(i.get("retained") or vehicle_filter(i.get("filter"),vehicle) is True for i in eq)))
+                    priced=evaluate(items,evidence,settings,limits,installed=installed,included=included,precious=precious) if available else None
+                    complete=bool(ammo is not None and cs and len(eq)==len(slots) and (entries or zero_slots) and (stock_fit or all(i.get("retained") or vehicle_filter(i.get("filter"),vehicle) is True for i in eq)))
                     basket_affordable=priced["affordable"] if priced else None
-                    priceable=complete or (route_preparation and ammo is not None and cs and entries and (stock_fit or all(i.get("retained") or vehicle_filter(i.get("filter"),vehicle) is True for i in eq)) and allow_new)
+                    priceable=complete or (route_preparation and ammo is not None and cs and (entries or zero_slots) and (stock_fit or all(i.get("retained") or vehicle_filter(i.get("filter"),vehicle) is True for i in eq)) and allow_new)
                     if available and (not (known_unowned or owned) or not priceable):
                         if priced["affordable"] is True:priced["affordable"]=None
                         priced["unknown"].append("Ownership or complete fitting evidence unavailable")
@@ -355,6 +412,15 @@ class SetupService:
                         if best_key is None or rank>best_key:best_key=rank;best_result=result
                         continue
                     if fallback is None:fallback=result
+                    if partial_target and priceable and selected_buffer is not None and count(evidence.resources().get("credits")) is not None:
+                        # Only keep a bounded diverse set of role-ranked coherent baskets.
+                        partial_candidates.append((rank,result))
+                        partial_candidates.sort(key=lambda a:a[0],reverse=True)
+                        partial_candidates=partial_candidates[:16]
+                        if set(installed.get("equipment",{}))<={i["id"] for i in items if i["category"]=="equipment"}:
+                            retained_candidates.append((rank,result))
+                            retained_candidates.sort(key=lambda a:a[0],reverse=True)
+                            retained_candidates=retained_candidates[:8]
                     if partial is None and basket_affordable is True:partial=result
                     if not evidence.resources() or not (known_unowned or owned):return fallback
                     if priced["affordable"] is True and (best_key is None or rank>best_key):
@@ -370,6 +436,12 @@ class SetupService:
                 budget["total"]["credits"]=budget["total"].get("credits",0)+actual["credits"]
             selected["crew_budget"]=training_budget(crew_plan,budget,evidence,settings)
             return selected
+        if partial_target and partial_candidates:
+            choices=[]
+            for rank,candidate in partial_candidates+retained_candidates:
+                result=partial_loadout(candidate,evidence,settings,installed,precious)
+                if result is not None:choices.append((result["partial_rank"],result))
+            if choices:return max(choices,key=lambda x:x[0])[1]
         if partial:
             partial["notes"]=partial["notes"]+["A partial basket fits the known budget; missing fitting/research information prevents a complete affordability claim."]
             return partial

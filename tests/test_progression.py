@@ -34,6 +34,51 @@ class ProgressionTests(unittest.TestCase):
         edge={'source':1,'target':2,'xp':100,'requires':[3]}
         self.assertEqual(e.adjusted(edge),50)
         self.assertEqual(e.adjusted({**edge,'requires':[4]}),100)
+    def test_effective_policy_all_tiers(self):
+        from src.core.progression import effective_policy
+        for tier in range(1,12):
+            for policy in ("Minimal","Optimal","Full"):
+                settings={**DEFAULTS,"spending":policy}
+                self.assertEqual(effective_policy(settings,tier),"Minimal" if tier<=5 else policy)
+                self.assertEqual(effective_policy(settings,tier,True),"Available")
+
+    def test_creation_target_only_and_minimum(self):
+        q={'1':{'tank_id':1,'inventory_id':None,'research_quotes':[{'target_id':2,'xp_raw':100,'prerequisite_ids':[3],'blueprint_adjusted_xp':90,'creation':[
+            {'fragments':1,'xp':70,'universal':6,'national':{'1':2}},
+            {'fragments':2,'xp':50,'universal':12,'national':{'1':4}}]}]}}
+        e=RouteEvidence(state_for(2,[1],{},quotes=q),'2.4.2.2')
+        edge={'source':1,'target':2,'xp':100,'requires':[3]}
+        self.assertIsNone(e.creation(edge,4,0))
+        self.assertIsNone(e.creation(edge,2,90))
+        self.assertIsNone(e.creation(edge,2,None))
+        self.assertEqual(e.creation(edge,2,75)['fragments'],1)
+        self.assertEqual(e.creation(edge,2,20)['fragments'],2)
+        self.assertIsNone(e.creation({**edge,'requires':[99]},2,0))
+
+    def test_demount_joint_budget_and_precious_scope(self):
+        from src.core.affordability import evaluate
+        s=state_for(2,[2],{})
+        def add(k,v):
+            s['sections'][k]={'data':v,'synced_at':1}
+            s['sections']['sync_quality']['data']['sections'][k]={'status':'ok','sampled_at':1}
+        add('other_resources',{'demount_kits':{'1':1}})
+        e=RouteEvidence(s,'2.4.2.2')
+        def item(i,slot):
+            return {'id':i,'category':'equipment','count':1,'name':str(i),'base':{'credits':100},'shop':True,
+                'remove_for_slot':{'id':i+10,'tank_id':2,'slot':slot,'name':'Tank','free':False,'kit':True,'cost':{'gold':10}}}
+        rows=[item(10,0),item(20,1)]
+        r=evaluate(rows,e,DEFAULTS,{'credits':1000},precious=True)
+        self.assertFalse(r['affordable']);self.assertEqual(r['demount_kits'],1)
+        r=evaluate(rows[:1],e,DEFAULTS,{'credits':1000},precious=False)
+        self.assertFalse(r['affordable']);self.assertEqual(r['demount_kits'],0)
+        r=evaluate(rows[:1],e,DEFAULTS,{'credits':1000},precious=True)
+        self.assertTrue(r['affordable']);self.assertEqual(r['demount_kits'],1)
+        moved={'id':30,'category':'equipment','count':1,'name':'Owned equipment','base':None,'shop':False,'transfer_sources':[{'id':30,'tank_id':3,'slot':0,'name':'Other','free':False,'kit':True,'cost':{'gold':10}}]}
+        r=evaluate([moved],e,DEFAULTS,{'credits':0},precious=True)
+        self.assertTrue(r['affordable']);self.assertEqual(r['rows'][0]['purchase'],0)
+        self.assertEqual(r['rows'][0]['transfer']['tank_id'],3)
+        self.assertFalse(evaluate([moved],e,DEFAULTS,{'credits':0},precious=False)['affordable'])
+
     def test_graph_prerequisites_and_no_missing_edges(self):
         v=[{'id':i,'researchable':True,'class':'mediumTank'} for i in (1,2,3)]
         def edge(t,x,r):return {'target':t,'xp':x,'requires':r,'status':'observed_tuple'}
@@ -66,6 +111,13 @@ class OfficialRouteTests(unittest.TestCase):
                 self.assertIn(tid,done)
                 conditional+=any(r['status']=='conditional_lobby_turret' for r in rows)
             self.assertEqual((len(g.vehicles),len(roots),conditional),(429,11,13))
+            from src.core.suitability import signature
+            for tid in roots:
+                items,reserve=service.supplies(tid,signature(g.compat[tid]['automatic_defaults']['stock']),RouteEvidence({},m['game_version']),DEFAULTS,None)
+                self.assertIsNotNone(reserve,(tid,items))
+                self.assertTrue(all(i['category']=='ammunition' for i in items))
+            items,reserve=service.supplies(6993,signature(g.compat[6993]['automatic_defaults']['stock']),RouteEvidence({},m['game_version']),DEFAULTS,None)
+            self.assertEqual(reserve,515000)
             s=state_for(58961,[59473],{59473:210000},roots)
             s['sections']['sync_quality']['data']['game_version']=m['game_version']
             r=service.calculate(s,{**DEFAULTS,'spending':'Minimal'})
@@ -75,3 +127,32 @@ class OfficialRouteTests(unittest.TestCase):
             self.assertEqual(sum(x.get('combat_xp',0) for x in r['steps']),203100)
             p=next(x for x in r['steps'] if x['kind']=='purchase_tank')
             self.assertEqual(p['credit_cost'],3529800);self.assertEqual(p['wallet_buffer'],649000)
+            # Full/Optimal future intermediate route forecasts use actual
+            # compatible module and equipment records. No redundant LHMTV purchase.
+            for policy in ('Optimal','Full'):
+                route=service.calculate(s,{**DEFAULTS,'spending':policy})
+                self.assertTrue(any(x['tank_id']==58705 and x.get('forecast') for x in route['steps']))
+                self.assertFalse(any(x['tank_id']==59473 and x['kind'] in ('purchase_module','mount_module') for x in route['steps']))
+                self.assertFalse(any(x.get('demount_kits') for x in route['steps']))
+                self.assertEqual(len([x['item_id'] for x in route['steps'] if x['kind']=='research']),len(set(x['item_id'] for x in route['steps'] if x['kind']=='research')))
+            # Fully owned Manticore, zero credits, no gear/supplies, verified
+            # assigned crew: complete with a checklist rather than block forever.
+            from src.core.progression import mounted_signature
+            from src.core.configuration import MODULES
+            st=state_for(58961,[58961],{},roots)
+            st['sections']['sync_quality']['data']['game_version']=m['game_version']
+            st['sections']['resources']['data']['credits']=0
+            def add(k,v):
+                st['sections'][k]={'data':v,'synced_at':1}
+                st['sections']['sync_quality']['data']['sections'][k]={'status':'ok','sampled_at':1}
+            sig=service.reference().compat[58961]['automatic_defaults']['stock']
+            from src.core.suitability import signature
+            modules={k:{'id':i} for (k,_),i in zip(MODULES,signature(sig))}
+            seats=service.setup.crew.ref.layout(58961)
+            crew={str(100+i):{'invID':100+i,'fullUserName':'Crew '+str(i),'nationID':5,'role':seat['role'],'isDismissed':False,'isInTank':True,'vehicleInvID':7,'vehicleSlotIdx':i,'native_vehicle_id':58961,'roleLevel':100,'skills':[]} for i,seat in enumerate(seats)}
+            add('ownership',{'inventory_ids':[7]})
+            add('priority_configuration',{'58961':{'tank_id':58961,'inventory_id':7,'modules':modules,'equipment':[None]*3,'ammunition':[],'consumables':[],'crew_slots':[{'slot':i,'crew_id':100+i} for i in range(len(seats))]}})
+            add('crew',{'members':crew});add('priority_crew',{'members':crew,'roster_ids':[100+i for i in range(len(seats))]})
+            result=service.calculate(st,DEFAULTS)
+            self.assertEqual(result['status'],'completed',result)
+            self.assertTrue(result['checklist']);self.assertFalse(result['steps'])

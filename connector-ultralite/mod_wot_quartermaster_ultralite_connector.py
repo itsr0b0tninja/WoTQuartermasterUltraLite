@@ -284,10 +284,22 @@ def price_row(item,p,path):
     row['default_buy']=p.get(path+'.default_buy',lambda:money_row(item.buyPrices.itemPrice.defPrice))
     return row
 
+def equipment_removal_quote(items,veh,device):
+    if device.mayRemove(veh)[0] is not True:return None
+    # getRemovalPrice returns the native currency for standard, improved,
+    # bounty and experimental items. Never destroy equipment.
+    free=device.isRemovable
+    if type(free) is not bool:raise ValueError('Removal eligibility unavailable')
+    price=money_row(device.getRemovalPrice(items).price)
+    kit=device.canUseDemountKit
+    if type(kit) is not bool:raise ValueError('Kit eligibility unavailable')
+    return {'id':natural(device.intCD,1,0xffffffff),'free':free,'kit':kit,'cost':price}
+
 def configuration_row(items,inv,p):
     veh=items.getVehicle(inv)
     if natural(veh.invID,1,0xffffffff)!=inv:raise ValueError('Inventory identity mismatch')
     row=owned_row(items,inv)
+    row['equipment_removals']=p.get('equipment_removals',lambda:[p.get('equipment_removal.'+text_type(i),lambda d=d:equipment_removal_quote(items,veh,d)) if d is not None else None for i,d in enumerate(veh.optDevices.installed)])
     row['crew_slots']=p.get('crew_slots',lambda:[{'slot':slot,'crew_id':tm.invID if tm else None} for slot,tm in veh.crew])
     row['shells_layout']=p.get('shells_layout',lambda:[{'intCD':s.intCD,'count':s.count} for s in veh.shells.layout if s is not None])
     row['unlock_edges']=p.get('unlock_edges',lambda:veh.descriptor.type.unlocksDescrs)
@@ -301,9 +313,41 @@ def configuration_row(items,inv,p):
     row['field_modification_status']=None
     return row
 
+def blueprint_creation_quotes(items, cd, level, xp, applied):
+    """Native server-configured conversion prices and rounding, read-only.
+    Every cumulative alternative consumes the recorded stock at most once.
+    The desktop chooses a prefix exclusively for its active final target.
+    """
+    synced(items,'blueprints')
+    b=items.blueprints
+    if not b.isBlueprintsAvailable() or cd in items.stats.unlocks:return []
+    data=b.getBlueprintData(cd,level)
+    if data is None or not data.canConvert:return []
+    filled,total=map(natural,b.getBlueprintCount(cd,level))
+    national,universal=map(natural,b.getRequiredIntelligenceAndNational(level))
+    if not national or not universal or not 0<=filled<total<=64:return []
+    maximum=min(natural(b.getConvertibleFragmentCount(cd,level)),total-filled,natural(b.getIntelligenceCount())//universal)
+    stock=b.getNationalAllianceFragments(cd,level);required=b.getNationalRequiredOptions(cd,level)
+    # National/alliance keys and exact quantities come from the same requester.
+    candidates=[]
+    for nation,price in required.items():
+        if isinstance(price,float) and price.is_integer():price=int(price)
+        n=natural(price,1);have=natural(stock.get(nation,0))
+        candidates.append((n,natural(nation,0,31),have))
+    spent={};out=[];n=0
+    for price,nation,have in sorted(candidates):
+        for unused in range(min(have//price,maximum-n)):
+            n+=1;key=text_type(nation);spent[key]=spent.get(key,0)+price
+            discount=b.getBlueprintDiscount(cd,level,filled+n)
+            adjusted=natural(b.calculateCost(xp,discount))
+            if adjusted>applied:raise ValueError('Invalid creation discount')
+            out.append({'fragments':n,'universal':n*universal,'national':dict(spent),'xp':adjusted})
+        if n==maximum:break
+    return out
+
 def research_quotes(items,veh,p):
     """Full's exact native blueprint cost calculation for immediate source.
-    No blueprint creation, no arithmetic approximation or game write.
+    Creation alternatives use native server configuration; no game write.
     """
     from gui.shared.gui_items import GUI_ITEM_TYPE as T
     from items import getTypeOfCompactDescr
@@ -314,7 +358,10 @@ def research_quotes(items,veh,p):
         item=items.getItemByCD(cd)
         discount=p.get('research.discount.'+text_type(cd),lambda:items.blueprints.getBlueprintDiscount(cd,item.level))
         adjusted=p.get('research.cost.'+text_type(cd),lambda:natural(items.blueprints.calculateCost(xp,discount))) if discount is not None else None
-        rows.append({'target_id':cd,'xp_raw':xp,'prerequisite_ids':list(raw[2:]),'blueprint_adjusted_xp':adjusted})
+        row={'target_id':cd,'xp_raw':xp,'prerequisite_ids':list(raw[2:]),'blueprint_adjusted_xp':adjusted}
+        if adjusted is not None and hasattr(items.blueprints,'getBlueprintData'):
+            row['creation']=p.get('research.creation.'+text_type(cd),lambda:blueprint_creation_quotes(items,cd,item.level,xp,adjusted))
+        rows.append(row)
         if len(rows)>64:raise ValueError('Research edge limit')
     return rows
 

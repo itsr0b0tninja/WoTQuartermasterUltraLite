@@ -122,9 +122,20 @@ def validate_research_quotes(row):
     if quotes is not None:
         need(isinstance(quotes,list) and len(quotes)<=64,"Invalid research quotes")
         for q in quotes:
-            need(isinstance(q,dict) and set(q)=={"target_id","xp_raw","prerequisite_ids","blueprint_adjusted_xp"} and valid_id(q["target_id"]) and uint(q["xp_raw"]),"Invalid research quote")
+            need(isinstance(q,dict) and {"target_id","xp_raw","prerequisite_ids","blueprint_adjusted_xp"}<=set(q)<={"target_id","xp_raw","prerequisite_ids","blueprint_adjusted_xp","creation"} and valid_id(q["target_id"]) and uint(q["xp_raw"]),"Invalid research quote")
             id_list(q["prerequisite_ids"])
             need(q["blueprint_adjusted_xp"] is None or uint(q["blueprint_adjusted_xp"],0,q["xp_raw"]),"Invalid adjusted research cost")
+            creation=q.get("creation")
+            if creation is not None:
+                need(isinstance(creation,list) and len(creation)<=64 and q["blueprint_adjusted_xp"] is not None,"Invalid blueprint creation quotes")
+                old_xp=q["blueprint_adjusted_xp"];old_uni=0;old_nat={}
+                for i,c in enumerate(creation,1):
+                    need(isinstance(c,dict) and set(c)=={"fragments","universal","national","xp"} and c["fragments"]==i and uint(c["universal"],old_uni+1) and uint(c["xp"],0,old_xp),"Invalid creation alternative")
+                    national=c["national"]
+                    need(isinstance(national,dict) and national and all(k.isdigit() and 0<=int(k)<=31 and uint(v,1) for k,v in national.items()),"Invalid national fragment cost")
+                    need(all(national.get(k,0)>=v for k,v in old_nat.items()) and sum(national.values())>sum(old_nat.values()),"Noncumulative fragment quote")
+                    old_xp=c["xp"];old_uni=c["universal"];old_nat=national
+
 
 def validate_vehicle(row):
     need(isinstance(row,dict) and valid_id(row.get("inventory_id")) and valid_id(row.get("tank_id")),"Invalid vehicle identity")
@@ -135,6 +146,16 @@ def validate_vehicle(row):
     for field in ("elite","premium","collector","rental"):
         need(row.get(field) is None or type(row[field]) is bool,"Invalid vehicle flag")
     validate_research_quotes(row)
+    removals=row.get("equipment_removals")
+    if removals is not None:
+        need(isinstance(removals,list) and len(removals)<=32,"Invalid removal quotes")
+        for i,q in enumerate(removals):
+            if q is None:continue
+            need(isinstance(q,dict) and set(q)=={"id","free","kit","cost"} and valid_id(q["id"]) and type(q["free"]) is bool and type(q["kit"]) is bool,"Invalid equipment removal quote")
+            mount=row.get("equipment")
+            need(isinstance(mount,list) and i<len(mount) and isinstance(mount[i],dict) and mount[i].get("id")==q["id"],"Removal quote not tied to mounted slot")
+            cost=q["cost"]
+            need(cost is None or isinstance(cost,dict) and set(cost)<={"credits","gold","crystal","eventCoin","bpcoin","equipCoin"} and all(v is None or uint(v) for v in cost.values()),"Invalid removal cost")
     modules=row.get("modules")
     if modules is not None:
         need(isinstance(modules,dict) and set(modules)=={"gun","turret","engine","chassis","radio","fuelTank"},"Invalid module set")
