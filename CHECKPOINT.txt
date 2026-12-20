@@ -1,5 +1,5 @@
 WoTQuartermasterUltraLite — DEVELOPMENT CHECKPOINT
-2026-12-20 | Target: one complete v1.0.0 | Sections 01–07 source integrated; 07 crew advisor tested
+2026-12-20 | Target: one complete v1.0.0 | Sections 01–08A source integrated; 08 route core tested; completion work open
 Authoritative specification:
 https://docs.google.com/document/d/13YTRweRlebJRRYJIUTucewc9Hlsq16B38qapY0ZvISI/edit
 Section 01 source: b32c6e5c6f1264aa20c3a4f461c83ee77508739c
@@ -10,6 +10,7 @@ Section 05 source: e262382423ba34ec5569c8eea585051d6300fc7e
 Section 06 source: 6dcfaa0e5b90035112cb6d1dda9e6b6df5b469f5
 Section 06B correction source: 4af237eef0d9843fa0698810bc1b783805463745
 Section 07 source: ed5936a13c3970c50e6c53fa7ff4d02cd618961e
+Section 08A source: d63dcbc03c74848fc34ee3d33f1ef2caf2aba83d
 
 COMPLETED
 01: Python/PySide6 five-tab emerald/dark-grey shell, Progress default, settings,
@@ -102,7 +103,21 @@ books; personal options named, shared stock alternatives, not simultaneous use.
 Progress selectable-perk advice and Research Path crew plan, existing five-second
 crew/roster watches, newly detected roster IDs requested bounded to 32; target
 source comes from route, no automatic transfers from unrelated garage vehicles.
-No route present until 08; current target plan and recruit candidates only.
+08A route core now supplies a source tank and actual ordered steps.
+08A: Reuse Full research.py prerequisite solver (bounded topological search);
+verified static native research edges and default stock grants; account unlocks,
+ownership and XP; allocated each unit of combat/free XP and depot stock once.
+Exact captured native blueprint-adjusted cost tied to source/raw prerequisite
+tuple, published base cost otherwise. Purchase and mount are separate steps;
+no prerequisite gun purchase solely to unlock next tank. Purchase objective
+includes destination supply cost and higher source/destination wallet buffer.
+Ordinary initial ammo/consumable preparation, own-role intermediate previews,
+limited immediately affordable upgraded module/equipment choices, target crew
+and completion checklist workflow. Background route recalculation on changed
+observations/preferences, account/target/prior-route fence, saved route and
+remaining totals, current and next objectives, exact priority watch IDs.
+416 direct native paths and 13 SPG conditional lobby-turret paths from 11 roots.
+Conditional steps require actual confirmation, no invented standalone XP.
 No changes to Full/Lite/shared DB; no packages or public releases.
 
 REAL PACKAGE VERIFIED
@@ -120,6 +135,15 @@ Development: python -m src.main --reference-package PATH --reference-manifest PA
 Normal startup: python -m src.main (install requirements.txt).
 
 TESTS
+PASS: 08A existing full regression against official fixture: 63/63; final
+      source suite without fixture: 63 pass / 7 skipped (70 collected);
+      final focused tests with official fixture: 5/5, including 429/429 route
+      topology from 11 tier-I roots (416 direct, 13 conditional SPG), exact
+      LHMTV to GSOR to Manticore path, 203,100 existing XP consumed, 300,500
+      XP remaining, no redundant gun purchases, 3,529,800 GSOR objective
+      including supplies and 649,000 reserve. Blueprint quote tuple match,
+      Free XP buffer/partial XP, account route fence, TXT and connector quote.
+      Compileall passed. Not yet live or full end-to-end acceptance.
 PASS: Section 07 official-package full regression 63/63 tests; compileall. Final cached
       data/source selection UI correction: 11/11 UI regression tests passed.
       429/429 F2P layouts, exact 44 native role entries/43 trainable, 37 books,
@@ -165,10 +189,14 @@ KNOWN / DEFERRED
 - All 429 eligible F2P crew layouts and 330 field tree mappings now
   resolved and tested; actual current live crew slot/readback acceptance pending. Stock fit + explicit native upgraded filter is advisory
   evidence, not live upgraded proof. Reference costs are not live quotes.
-- Crew advisor integrated; route engine not yet implemented. Target saved with
-  pending_route; Section 08 must
-  produce explicit immediate objective credit_cost and wallet_buffer values,
-  wire route watches and protect accumulated credits; 09 dynamic advice.
+- 08A implements ordered route, current objective reserve and connector watches.
+  Remaining 08B: full Optimal/Full intermediate module research and fitting
+  (including future acquisition recomputation and target-bound crew transfer),
+  verified target-only blueprint creation quote, actual demount kit/fee handling,
+  actual target best-feasible completion when funds cannot cover full mandatory
+  basket, crew assignment/retraining budget and completion/checklist priority
+  acceptance. Verify all 13 SPG conditional unlocks, live quote readback and
+  current/target transitions. No claim that 08 or full application is complete.
 - Remaining 06B/07 integration/acceptance: complete crew and crew-food effects,
   exact crew-level/food conversion, group concealment/qualification and complete
   configured-score composition remain unverified; direct ordinary crew effects
@@ -184,18 +212,16 @@ KNOWN / DEFERRED
 - Section 10 download/update/connector installation; Section 12 Windows build.
   No packages in source. Publish only on separate explicit approval.
 
-NEXT — SECTION 08 (requires explicit authorisation)
-1. Read specification/checkpoint and trace exact data fields for research edges,
-   prerequisites, blueprint costs, module ownership, XP, price/discount and
-   active progression spending policies. Reuse existing Full/Lite where suitable.
-2. Implement ordered dynamic route across owned, researched and target tanks;
-   explicitly expose current source tank for crew planning (not arbitrary
-   selected garage tank), immediate credit_cost / wallet_buffer, exact watch IDs.
-3. Integrate CrewService.plan with route source and saved target crew_binding;
-   preserve name/id and train primary/secondary future target role; transfers,
-   recruitment and retraining advisory steps, never block final completion
-   on future training. Preserve target-only precious resource policy.
-4. Test against actual package, simulated accounts and edge cases before commit.
-   Section 09 next only after explicit authorisation. Remaining live/combined
-   model checks must be closed before acceptance; Fully Configured disabled.
+NEXT — SECTION 08B (continuation of authorised Section 08; coherent checkpoint)
+1. Complete the remaining 08 policies listed above. Trace exact native/live
+   blueprint fragment creation, crew retraining, demount and field transactions;
+   do not assume unavailable data or modify shared projects without permission.
+2. Test Optimal/Full and Minimal across I–XI, each account transition,
+   sufficient/insufficient XP and credits, existing discounts and target-only
+   precious resource use. Test target completion with low funds and crew,
+   persistence/checklist and actual UI route refresh; keep Fully Configured
+   disabled until complete verified combined modeling.
+3. Section 09 only after remaining Section 08 implementation is integrated
+   and explicitly authorised. 09 dynamic advice; 10 update systems; 11 shared
+   integration/acceptance corrections; 12 Windows build and release approval.
 Final Windows EXE/connector via GitHub Actions after source integration.
