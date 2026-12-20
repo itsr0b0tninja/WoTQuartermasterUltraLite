@@ -10,7 +10,7 @@ from .crew import CrewReference,ideal_crew,layout_from
 from .suitability import references,score,signature,is_arty,MIN_COVERAGE
 
 class ConfiguredProvider:
-    version=1
+    version=2
     def __init__(self,cache):
         self.cache=cache
         self.generation=None
@@ -126,7 +126,7 @@ class ConfiguredProvider:
         if best is None:return None
         _,eq,supplies,projected,unsupported=best
         limitations=['Bounded module/equipment search; reference composition, not live combined statistics',
-                     'Crew-efficiency conversion is an ordinary-stat estimate; conditional battle effects not guaranteed']
+                     'Ordinary crew and concealment composition calibrated on Manticore; other vehicles, special mechanics and conditional battle effects remain provisional']
         if not candidate['stock']:limitations.append('Upgraded fit uses captured component and stock fit checks plus native vehicle filter')
         if stationary:limitations.append('Stationary equipment assumes its activation condition; moving concealment does not gain a stationary bonus')
         limitations.extend(sorted(set(unsupported+crew_unknown)))

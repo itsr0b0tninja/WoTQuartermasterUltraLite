@@ -333,10 +333,11 @@ def perk_effects(p,avg):
     if p['id']=='brotherhood':
         return ([{'name':'crewLevel','type':'add','value':p['crew_level']*avg/100}] if numeric(p.get('crew_level')) is not None else []),[]
     if p['id']=='camouflage':
-        # Published group effect: 80% at level 100, native maskingFactor .008/level.
+        # Preserve the native coefficient; the combined engine calibrates the
+        # perk contribution (not base camouflage or exhaust) against the game.
         a=next((a for a in p['args'] if a.get('paramName')=='maskingFactor' and a.get('situationalParam') is False),{})
         v=numeric(a.get('value'))
-        if v is not None:return [{'name':'vehicleCamouflage','type':'mul','value':1+v*avg}],[]
+        if v is not None:return [{'name':'vehicleCamouflage','type':'mul','value':1+v*avg,'crew_perk':'camouflage'}],[]
     effects=[];unknown=[];used=set()
     alias={'circularVisionRadius':'vehicleCircularVisionRadius','turretAimingDispersion':'vehicleGunShotDispersionTurretRotation',
            'shotDispersionAngle':'vehicleGunShotFullDispersion','turretRotationSpeed':'vehicleTurretRotationSpeed',

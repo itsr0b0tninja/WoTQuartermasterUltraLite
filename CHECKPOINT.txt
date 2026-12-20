@@ -1,5 +1,5 @@
 WoTQuartermasterUltraLite — DEVELOPMENT CHECKPOINT
-2026-12-20 | Target: one complete v1.0.0 | Sections 01–11 source integrated; awaiting Section 12 build authorisation (release acceptance pending)
+2026-12-20 | Target: one complete v1.0.0 | Sections 01–11B source correction; native package acceptance pending before Section 12
 Authoritative specification:
 https://docs.google.com/document/d/13YTRweRlebJRRYJIUTucewc9Hlsq16B38qapY0ZvISI/edit
 Section 01 source: b32c6e5c6f1264aa20c3a4f461c83ee77508739c
@@ -338,3 +338,10 @@ NEXT — SECTION 12 (requires explicit authorisation)
 3. Only after accepted complete application, ask explicitly to authorise
    v1.0.0 release and publish validated release metadata/assets.
 Final Windows EXE/connector via GitHub Actions; no publication authorised.
+
+SECTION 11B — Manticore game comparison correction (2026-12-20)
+Parent: 6ed7fc046290d844811b82a4998f34ca7a0f419b (Section 11 checkpoint).
+Game comparison supplied by owner: 13 configurations, no paint, baseline 400 m / 13.42 s / 1743 DPM / 20.52% concealment / 42.74 hp/t. Standard and boosted optics 440/446 m; rammer 12.08 s / 1937 DPM / 12.6 t / 42.06 hp/t. BIA + food 475 m / 11.31 s / 2069 DPM. Concealment alone 36.77%, plus BIA/food 39.21%, exhaust plus crew 45.21% / 8.14% after shot. Combined field options 47.21% / 8.71%, 465 m, 11.65 s / 2009 DPM; valves power 546/514 hp, 42.99/40.47 hp/t.
+Corrected ordinary incremental crew coefficients, perk-only concealment scaling, percentage-point field/exhaust and post-shot composition, exact changed DPM cycle, equipment mass/native engine power and radio projection. Cache generations bumped. Other vehicle/conditional/special gun effects remain provisional; calibration is not evidence of universal server-exact stacking. Unknown equipment mass explicitly flagged.
+PASS: 81 non-Qt tests, 10 official-fixture skips (91 collected); all 13 manually normalised Manticore regression configurations match display rounding; compileall passed. Qt unavailable in this execution session; official package binary unavailable, so native equipment mass/rule units and chosen field-tree mapping NOT yet accepted. Added an official-package Manticore end-to-end test as a release gate; must run it and resolve any mismatch before build acceptance. No source or release changes to Full/Lite/shared DB. No release authorised.
+NEXT: run official-package focused native acceptance plus existing full regression on an environment with the QMPACK and Qt; fix any native mapping discrepancies; then Section 12 only on explicit owner authorisation. No need for more manual screenshots yet.

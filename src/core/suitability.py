@@ -13,7 +13,7 @@ from .database import encode, decode
 MATCHMAKING={1:(1,2),2:(1,3),3:(2,4),4:(3,6),5:(4,7),6:(4,8),7:(5,9),8:(6,10),9:(7,11),10:(8,11),11:(9,11)}
 MIN_COVERAGE=75
 FORMULA_VERSION=2
-CANDIDATE_VERSION=2
+CANDIDATE_VERSION=3
 MODES=("Fully Configured","Upgraded")
 def obj(x):return x if isinstance(x,dict) else {}
 def seq(x):return x if isinstance(x,list) else []
@@ -202,6 +202,7 @@ def load_candidates(pack,vehicles):
         if len(clip)==2 and type(clip[0]) is int and clip[0]>1 and not special and a["dpm"] and a["alpha"]:
             reload=a["alpha"]*clip[0]*60/a["dpm"]-(clip[0]-1)*clip[1]
         mechanics={"clip":clip,"special":special,"reload":reload,"weight":one(p.get("vehicleWeight")),
+                   "engine_power":one(p.get("enginePower")), "radio":one(p.get("radioDistance")),
                    "gravity":sh.get("gravity"),"elevation":at(p.get("pitchLimits"),1)}
         configs[i].append(dict(modules=m,attrs=a,casemate=case,stock=signature(vals.get(defaults.get(i)))==sig,
                                provisional=True,

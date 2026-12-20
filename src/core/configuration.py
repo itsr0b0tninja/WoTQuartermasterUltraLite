@@ -78,7 +78,7 @@ class SetupReference:
     def catalogue(self):
         self.check()
         if self.catalog is not None:return self.catalog
-        saved=self.cache.get("setup_catalogue_v6","all")
+        saved=self.cache.get("setup_catalogue_v7","all")
         if saved is None:
             defs={r["name"]:children(r["definition"]) for r in self.cache.list("definition") if r["member"].endswith(("optional_devices.xml","equipments.xml"))}
             result={"equipment":[],"consumables":[]}
@@ -90,6 +90,11 @@ class SetupReference:
                     if cat=="equipment":
                         d=defs.get(item["internal"])
                         if not d:continue
+                        # Native equipment masses use kilograms, vehicle mass uses tonnes.
+                        # Preserve unknown mass instead of silently substituting zero.
+                        mass=numeric(observed((doc.get("descriptor") or {}).get("weight")))
+                        if mass is None:mass=numeric(d.get("weight"))
+                        item["weight_kg"]=mass if mass is not None and mass>=0 else None
                         item["family"]=d.get("groupName") or item["internal"]
                         item["conflicts"]=words(children(d.get("incompatibleTags")).get("installed"))
                         q=money(item["base"]) or {}
@@ -130,7 +135,7 @@ class SetupReference:
                     if nxt and nxt.get("family")==predecessor.get("family"):
                         nxt.setdefault("upgrade_sources",[]).append({"id":predecessor["id"],"name":predecessor["name"],"cost":up["cost"]})
                 rules={r["id"]:json.loads(pack.value(r["parameters_json"])) for r in records(pack,"data_rules")}
-            saved=self.cache.store_derived("setup_catalogue_v6","all",{"items":result,"rules":rules},self.generation)
+            saved=self.cache.store_derived("setup_catalogue_v7","all",{"items":result,"rules":rules},self.generation)
         self.catalog=saved
         return saved
     def item(self,category,native,mid):
