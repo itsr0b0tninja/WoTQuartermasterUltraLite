@@ -49,7 +49,7 @@ def valid_id(x):
 
 
 def text_ok(x, limit=128):
-    return isinstance(x,str) and 0<len(x)<=limit and x.isprintable() and bool(x.strip())
+    return isinstance(x,str) and 0<len(x)<=limit and x.replace("\u00a0"," ").replace("\u202f"," ").isprintable() and bool(x.strip())
 
 
 def id_string(x):

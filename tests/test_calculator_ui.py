@@ -51,6 +51,15 @@ class CalculatorUI(unittest.TestCase):
         self.assertTrue(w.confirm_target.isEnabled())
         self.accounts.apply_report(report(B,102,"Beta"));w.render_account()
         self.assertFalse(w.confirm_target.isEnabled());self.assertIsNone(self.accounts.view()["progression"])
+    def test_cached_account_can_confirm_target_offline(self):
+        w=self.w;self.accounts.disconnect();w.render_account()
+        self.assertFalse(self.accounts.live)
+        w.start_calculation();self.finish()
+        w.result_select.set_current_data(103,notify=True)
+        self.assertTrue(w.confirm_target.isEnabled())
+        with patch("src.ui.window.QMessageBox.question",return_value=QMessageBox.StandardButton.Yes):
+            w.confirm_calculation_target()
+        self.assertEqual(self.accounts.view()["progression"]["target"]["tank_id"],103)
     def test_direct_method_and_filter_invalidation(self):
         w=self.w;w.by_tank.setChecked(True);w.calc_tank.set_options([("Tank 0",100)])
         w.calc_tank.set_current_data(100,notify=True);self.finish()

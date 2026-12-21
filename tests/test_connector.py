@@ -86,6 +86,17 @@ class ConnectorTests(unittest.TestCase):
         bad=copy.deepcopy(row);bad["research_quotes"][0]["creation"][1]["xp"]=81
         with self.assertRaises(ValueError):validate_domain("priority_configuration",{"1":bad},"2.4.2.2",1000.)
 
+    def test_native_equipment_names_with_nonbreaking_spaces(self):
+        # Native game UI uses NBSP before class numbers, not control characters.
+        row={"tank_id":1,"inventory_id":17,"equipment":[
+            {"id":8,"name":"Improved Ventilation Class\u00a03"},
+            {"id":9,"name":"Coated Optics Class\u202f2"}]}
+        self.s["sections"]["configuration"]={"sampled_at":self.clock,"status":"ok","data":{"rows":[row]},"errors":{}}
+        self.assertTrue(self.publish());self.assertTrue(self.c.ready())
+        self.assertEqual(self.accounts.view()["sections"]["configuration"]["data"]["rows"][0],row)
+        for invalid in ("bad\nname","bad\tname","bad\u200bname","\u00a0"):
+            self.advance();row["equipment"][0]["name"]=invalid
+            self.publish();self.assertFalse(self.c.ready())
     def test_duplicate_keys(self):
         self.publish();self.path.write_text('{"status":"garage","status":"stopped"}')
         self.c.poll();self.assertFalse(self.c.ready())
