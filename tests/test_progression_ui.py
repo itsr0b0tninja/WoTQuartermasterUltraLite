@@ -1,5 +1,6 @@
 """Account-fenced background route, presentation and completion export."""
 import os,tempfile,unittest
+from concurrent.futures import Future
 from types import SimpleNamespace
 from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
@@ -13,6 +14,33 @@ from test_accounts import report,A,B
 class ProgressionUI(unittest.TestCase):
     @classmethod
     def setUpClass(cls):cls.app=QApplication.instance() or QApplication([])
+
+    def test_route_calculation_status_survives_sync_refresh(self):
+        with tempfile.TemporaryDirectory() as root:
+            db=Database(root);log=setup_logging(root);accounts=Accounts(db,log)
+            def sync(stamp):
+                accounts.apply_report(report(A,stamp,"Alpha"),sections={"sync_quality":{"game_version":"2.4.2.2"}})
+            sync(100)
+            accounts.save_progression(A,{"tank_id":17,"name":"Target A","subrole":"Passive Scout","status":"pending_route"},[],[])
+            w=Window(Settings(root,db),log,accounts)
+            try:
+                w.reference_cache=SimpleNamespace(identity=lambda:"fixture",reference=SimpleNamespace(active={"game_version":"2.4.2.2"}))
+                w.route_service=SimpleNamespace()
+                w.route_token=w.route_identity(accounts.view())
+                w.route_future=Future()
+                w.render_account()
+                self.assertIn("Calculating research path",w.objective.text())
+                self.assertIn("Calculating research path",w.route_steps.text())
+                sync(101);w.render_account()
+                self.assertIn("Calculating research path",w.objective.text())
+                self.assertIn("Calculating research path",w.route_steps.text())
+                w.route_future=None;w.route_failed_token=w.route_token
+                w.render_account()
+                self.assertIn("calculation failed",w.objective.text())
+                self.assertIn("calculation failed",w.route_steps.text())
+            finally:
+                w.route_future=None;w.close()
+                for h in list(log.handlers):log.removeHandler(h);h.close()
 
     def test_route_refresh_account_fence_and_completion_export(self):
         with tempfile.TemporaryDirectory() as root:

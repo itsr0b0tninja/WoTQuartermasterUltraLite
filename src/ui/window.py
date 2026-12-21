@@ -283,9 +283,7 @@ class Window(QMainWindow):
         self.route_future=self.score_executor.submit(self.route_service.calculate,state,dict(self.settings.values))
         self.route_timer.start()
         self.show_rechecking_advice()
-        if not state["progression"]["route"]:self.objective.setText("Calculating research path…")
-        elif "Recalculating route" not in self.objective.text():
-            self.objective.setText(self.objective.text()+"\nRecalculating route…")
+        self.render_route(state)
 
     def finish_route(self):
         if self.route_future is None or not self.route_future.done():return
@@ -322,14 +320,13 @@ class Window(QMainWindow):
             if self.route_identity(self.accounts.view())!=token:
                 self.route_token=None;self.request_route(self.accounts.view());return
             self.route_failed_token=token
-            self.objective.setText("Research path unavailable; waiting for verified evidence or changed settings.")
-            self.route_steps.setText("Saved route retained; calculation could not be verified.")
+            self.render_route(self.accounts.view())
         except Exception:
             self.logger.exception("ROUTE_UNEXPECTED_FAILURE")
             if self.route_identity(self.accounts.view())!=token:
                 self.route_token=None;self.request_route(self.accounts.view());return
             self.route_failed_token=token
-            self.objective.setText("Research path calculation failed; saved data retained.")
+            self.render_route(self.accounts.view())
 
     def invalidate_advice(self):
         self.advice_token=None;self.advice_result=None;self.advice_watch=[];self.advice_tank=None
@@ -431,7 +428,19 @@ class Window(QMainWindow):
             grouped+=meta.get("notes",[])
             if meta.get("limited"):grouped.append("Bounded search: additional alternatives may exist.")
             self.route_steps.setText("\n".join(grouped))
-        else:self.objective.setText("Target confirmed; route generation pending.")
+        else:
+            self.objective.setText("Preparing research path…" if self.route_service else "Waiting for reference data to calculate the research path.")
+            self.route_steps.setText(self.objective.text())
+        if t.get("status")!="completed":
+            if self.route_future is not None:
+                message=("Recalculating route…" if rows else
+                         "Calculating research path… The first calculation may take a few minutes.")
+                self.objective.setText(self.objective.text()+"\n"+message if rows else message)
+                self.route_steps.setText(message+"\n"+self.route_steps.text() if rows else message)
+            elif self.route_failed_token is not None and self.route_failed_token==self.route_identity(state):
+                message="Research path calculation failed; waiting for changed settings or account data. See the application log."
+                self.objective.setText(self.objective.text()+"\n"+message if rows else message)
+                self.route_steps.setText(message+"\n"+self.route_steps.text() if rows else message)
         self.route_totals.setText("Estimated XP: "+number(meta.get("remaining_xp"))+"   |   Estimated credits: "+number(meta.get("remaining_credits"))+" • "+meta.get("quality","awaiting evidence"))
 
     def set_reference(self, cache, note):
