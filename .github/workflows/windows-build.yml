@@ -78,3 +78,69 @@ jobs:
             dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30
+
+  publish-v1:
+    # One-time owner authorisation: normal development builds remain artifact-only.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Release v1.0.0 (owner authorised)'
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: ultralite-v1-release
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: WoTQuartermasterUltraLite-1.0.0-windows-acceptance
+          path: release-assets
+      - name: Verify accepted artifacts and generate official manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+          python tools/component_manifest.py release-assets --app-version 1.0.0 --connector-version 1.0.0 --certified-game-patch 2.4.2.2 --output release-assets/components.json
+          (cd release-assets && sha256sum WoTQuartermasterUltraLite.exe wot_quartermaster_ultralite_connector-1.0.0.wotmod components.json > SHA256SUMS.txt)
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          python -c 'import json; m=json.load(open("components.json")); assert m == {"schema":1,"app":None,"connector":None}'
+          if gh release view v1.0.0 >/dev/null 2>&1; then echo "Release already exists; refusing to overwrite"; exit 1; fi
+          if git ls-remote --exit-code --tags origin refs/tags/v1.0.0 >/dev/null; then echo "Tag already exists; refusing to overwrite"; exit 1; fi
+      - name: Create and verify official release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/release-notes.txt" <<'EOF'
+          First complete personal-use release of WoT Quartermaster Ultra Lite.
+          
+          Windows x64 portable application with Calculator, Research Path, Progress, Tank Setup and Settings; multi-account local persistence, shared database updates and independent UltraLiteConnector.
+          
+          Download the EXE and place it in a writable folder. Run it, update the shared database in Settings and install the connector from Settings with World of Tanks closed. The included connector asset supports game patch 2.4.2.2. Existing users should close the application and replace the EXE without deleting UltraLiteData.
+          
+          Automated Windows and connector acceptance tests passed before publication. Owner confirmed live connection, target selection, research route generation, named perk suggestions and objective advancement. Crew transfers and final-target preparation are provisionally accepted, not independently live-tested. Not every special-mechanic configuration was verified against the game.
+          
+          No separate changes to Quartermaster Full, Lite or the shared database.
+          EOF
+          gh release create v1.0.0 --target "$GITHUB_SHA" --title "WoT Quartermaster Ultra Lite v1.0.0" --notes-file "$RUNNER_TEMP/release-notes.txt" --draft release-assets/WoTQuartermasterUltraLite.exe release-assets/wot_quartermaster_ultralite_connector-1.0.0.wotmod release-assets/components.json release-assets/SHA256SUMS.txt
+          mkdir "$RUNNER_TEMP/verified-assets"
+          gh release download v1.0.0 --dir "$RUNNER_TEMP/verified-assets" --pattern '*'
+          (cd "$RUNNER_TEMP/verified-assets" && sha256sum -c SHA256SUMS.txt)
+          cmp release-assets/SHA256SUMS.txt "$RUNNER_TEMP/verified-assets/SHA256SUMS.txt"
+          gh release edit v1.0.0 --draft=false --latest
+      - name: Activate update manifest and record publication
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp release-assets/components.json components.json
+          printf '\nOfficial v1.0.0 published: https://github.com/%s/releases/tag/v1.0.0; tagged source %s; successful Windows/connector release workflow https://github.com/%s/actions/runs/%s. EXE and connector release assets verified against SHA256SUMS; update manifest activated. Owner authorised release. Final-target preparation and crew transfers provisionally accepted; future issues handled during normal use. No sibling project changes.\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> CHECKPOINT.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add components.json CHECKPOINT.txt
+          git commit -m "Activate verified v1.0.0 update manifest and record release"
+          git push origin HEAD:main

@@ -71,7 +71,7 @@ class Window(QMainWindow):
         self.reference_vehicles = []
         self.garage_ids = None
         self.rendered_account_key = None
-        self.setWindowTitle("Quartermaster Ultra Lite — development")
+        self.setWindowTitle("Quartermaster Ultra Lite — v"+VERSION)
         self.setMinimumSize(680, 460)
         self.resize(900, 660)
         self.setStyleSheet(STYLE)
