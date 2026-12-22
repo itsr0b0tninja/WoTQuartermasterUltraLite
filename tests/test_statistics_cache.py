@@ -2,13 +2,15 @@ import tempfile,unittest
 from src.core.statistics_cache import StatisticsCache,TTL
 from src.core.official_roles import resolve
 from src.core.tomato_dom import EvidenceUnavailable
+def setup_data(tank):
+    return {"tank_id":tank,"region":"EU","tables":{"Equipment (In-game)":{"rows":[{"items":["optics"],"usage_pct":50.0,"battles":123,"adjusted_wr_pp":0.1}]}},"gaps":[]}
 class CacheTests(unittest.TestCase):
     def test_on_demand_independence_and_stale(self):
         with tempfile.TemporaryDirectory() as root:
             now=[100000.]; calls=[]
             def fetch(tank,kind):
                 calls.append((tank,kind))
-                return {"tank_id":tank,"region":"EU","differential_pp":0.0,"period_days":30,"cohort":"52–56%"} if kind=="stats" else {"tank_id":tank,"region":"EU","tables":{"Equipment":{}},"gaps":[]}
+                return {"tank_id":tank,"region":"EU","differential_pp":0.0,"period_days":30,"cohort":"52–56%"} if kind=="stats" else setup_data(tank)
             cache=StatisticsCache(root,lambda:now[0])
             self.assertEqual(calls,[])
             self.assertEqual(cache.demand(1,"stats",fetch).data["differential_pp"],0)
@@ -26,7 +28,7 @@ class CacheTests(unittest.TestCase):
             self.assertEqual(len(calls),3)
     def test_partial_refresh_preserves_old(self):
         with tempfile.TemporaryDirectory() as root:
-            now=[1];c=StatisticsCache(root,lambda:now[0]);d={"tank_id":9,"region":"EU","tables":{"Equipment":{"sample":"old"}},"gaps":[]}
+            now=[1];c=StatisticsCache(root,lambda:now[0]);d=setup_data(9)
             c.demand(9,"loadouts",lambda *_:d)
             now[0]+=TTL
             r=c.demand(9,"loadouts",lambda *_:{**d,"gaps":["Crew"]})
@@ -36,6 +38,16 @@ class CacheTests(unittest.TestCase):
             c=StatisticsCache(root)
             for d in ({"tank_id":2,"region":"EU"},{"tank_id":1,"region":"EU","differential_pp":float("nan"),"period_days":30,"cohort":"52–56%"}):
                 self.assertEqual(c.demand(1,"stats",lambda *_:d).status,"missing")
+    def test_malformed_setup_and_overlap(self):
+        with tempfile.TemporaryDirectory() as root:
+            c=StatisticsCache(root);calls=[]
+            def fetch(tank,kind):
+                calls.append(tank);return setup_data(tank)
+            for tank in (1,2,2,3):self.assertEqual(c.demand(tank,"loadouts",fetch).status,"fresh")
+            self.assertEqual(calls,[1,2,3])
+            malformed=setup_data(4);malformed["tables"]["Equipment (In-game)"]["rows"][0]["usage_pct"]=float("nan")
+            self.assertEqual(c.demand(4,"loadouts",lambda *_:malformed).status,"missing")
+            self.assertEqual(c.demand(4,"pro-loadouts",lambda *_:{"tank_id":4,"region":"EU","ammo":[{"type":"AP","count":-1}]}).status,"missing")
     def test_official_roles(self):
         t={"class":"lightTank","tier":10,"game_tags":["role_LT_scout"]}
         self.assertEqual(resolve(t).role,"Scout")

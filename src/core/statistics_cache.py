@@ -7,6 +7,13 @@ from .tomato_dom import EvidenceUnavailable
 
 TTL=86400
 KINDS={"stats","loadouts","pro-loadouts"}
+TABLES={"Equipment (In-game)","Field Mods (In-game)","Consumables (In-game)"}
+
+def _number(value,low,high):
+    return type(value) in (int,float) and math.isfinite(value) and low<=value<=high
+
+def _names(value):
+    return isinstance(value,list) and bool(value) and all(isinstance(x,str) and bool(x.strip()) for x in value)
 @dataclass(frozen=True)
 class Evidence:
     data:dict|None
@@ -35,8 +42,27 @@ class StatisticsCache:
             if type(n) not in (int,float) or not math.isfinite(n) or not -100<=n<=100 or data.get("period_days")!=30 or data.get("cohort")!="52–56%":
                 raise EvidenceUnavailable("Invalid ranking evidence")
         elif kind=="loadouts":
-            if not data.get("tables") and not data.get("crew"):raise EvidenceUnavailable("Missing setup evidence")
-        elif not data.get("ammo"):raise EvidenceUnavailable("Missing public pro build")
+            tables=data.get("tables",{});crew=data.get("crew",[])
+            gaps=data.get("gaps",[])
+            if not isinstance(tables,dict) or not isinstance(crew,list) or not isinstance(gaps,list) or any(not isinstance(g,str) for g in gaps):
+                raise EvidenceUnavailable("Malformed setup evidence")
+            if not tables and not crew:raise EvidenceUnavailable("Missing setup evidence")
+            for name,table in tables.items():
+                if name not in TABLES or not isinstance(table,dict) or not isinstance(table.get("rows"),list) or not table["rows"]:
+                    raise EvidenceUnavailable("Malformed analytics table")
+                for row in table["rows"]:
+                    if not isinstance(row,dict) or not _names(row.get("items")) or not _number(row.get("usage_pct"),0,100) or not _number(row.get("adjusted_wr_pp"),-100,100) or type(row.get("battles")) is not int or row["battles"]<0:
+                        raise EvidenceUnavailable("Malformed analytics row")
+            for seat in crew:
+                if not isinstance(seat,dict) or not isinstance(seat.get("seat"),str) or not _names(seat.get("roles")) or not isinstance(seat.get("perks"),list) or not seat["perks"]:
+                    raise EvidenceUnavailable("Malformed crew seat")
+                for perk in seat["perks"]:
+                    if not isinstance(perk,dict) or not isinstance(perk.get("id"),str) or not perk["id"] or not isinstance(perk.get("name"),str) or not _number(perk.get("usage_pct"),0,100):
+                        raise EvidenceUnavailable("Malformed crew perk")
+        else:
+            ammo=data.get("ammo")
+            if not isinstance(ammo,list) or not ammo or any(not isinstance(x,dict) or not isinstance(x.get("type"),str) or not x["type"] or type(x.get("count")) is not int or x["count"]<0 for x in ammo):
+                raise EvidenceUnavailable("Missing or malformed public pro build")
         json.dumps(data,allow_nan=False)
     def get(self,tank_id,kind):
         key=self._key(tank_id,kind)
