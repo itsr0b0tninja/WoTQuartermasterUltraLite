@@ -9,6 +9,8 @@ class TomatoTests(unittest.TestCase):
     def test_ranking(self):
         s=snap("stats");s["ranking"]={"period":["Recent 30 Days"],"cohort":"52–56% players\n−0.70%"}
         r=parse_snapshot(s,58961,"stats");self.assertEqual(r["differential_pp"],-.7);self.assertIsNone(r["cohort_battles"])
+        fixed={**s,"ranking":{**s["ranking"],"period":["Combat"],"fixed_period":True,"summary":"Updated 18 hours ago\n401,986\nBattles"}}
+        self.assertEqual(parse_snapshot(fixed,58961,"stats")["overall_30_day_battles"],401986)
         for updates in ({"period":["Onslaught"]},{"cohort":"48–52% players 1%"},{"cohort":"52–56% players —"}):
             with self.subTest(updates=updates),self.assertRaises(EvidenceUnavailable):
                 parse_snapshot({**s,"ranking":{**s["ranking"],**updates}},58961,"stats")

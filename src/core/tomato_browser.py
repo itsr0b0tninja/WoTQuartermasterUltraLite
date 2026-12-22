@@ -54,15 +54,20 @@ class PublicBrowser:
         def tick():
             if state["done"]:return
             if time.monotonic()>=deadline:
-                state["error"]="Statistics not rendered within deadline";end();return
+                if "partial" in state:state["result"]=state["partial"]
+                else:state["error"]="Statistics not rendered within deadline"
+                end();return
             if state["busy"]:return
             state["busy"]=True
             def got(payload):
                 state["busy"]=False
                 if state["done"]:return
-                try:state["result"]=parse_snapshot(payload,tank_id,tab)
+                try:result=parse_snapshot(payload,tank_id,tab)
                 except (ValueError,TypeError,AttributeError):return
-                end()
+                if tab=="loadouts" and result["gaps"]:
+                    state["partial"]=result
+                    return
+                state["result"]=result;end()
             self.page.runJavaScript(DOM_SCRIPT,got)
         self.page.loadingChanged.connect(loaded)
         def start():

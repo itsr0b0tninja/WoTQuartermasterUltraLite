@@ -21,8 +21,8 @@ DOM_SCRIPT = r"""(() => {
  const result={url:location.href,tank:txt(main.querySelector("h1")),tab:txt(selected),region:[...main.querySelectorAll("button[aria-pressed=true]")].map(txt).filter(x=>["EU","NA","ASIA"].includes(x))};
  if(result.tab==="Stats"){
    const c=leaf(main,"52–56% players")||leaf(main,"52-56% players");
-   const period=[...main.querySelectorAll("[role=radio],input[type=radio]")].filter(e=>e.getAttribute("aria-checked")==="true"||e.checked).map(e=>txt(e.parentElement));
-   result.ranking={cohort:txt(c?.parentElement),period,body:txt(main).split("\n").filter(x=>/Updated|Battles|Tank Curves/.test(x)).slice(0,24)};
+   const period=[...main.querySelectorAll("[role=radio],input[type=radio]")].filter(e=>e.getAttribute("aria-checked")==="true"||e.checked).map(e=>[...new Set(txt(e).split("\n").map(x=>x.trim()).filter(Boolean))].join(" "));
+   result.ranking={cohort:txt(c?.parentElement),period,fixed_period:!!leaf(main,"Recent 30 Day Stats"),summary:txt(main).slice(0,2500),body:txt(main).split("\n").filter(x=>/Updated|Battles|Tank Curves/.test(x)).slice(0,24)};
  }
  if(result.tab==="Loadout Analytics"){
    result.analytics={};
@@ -36,14 +36,14 @@ DOM_SCRIPT = r"""(() => {
    result.crew=crew?[...crew.querySelectorAll("section")].map(s=>{
      const h=s.querySelector("header");
      return {header:txt(h),roles:[...h?.querySelectorAll("img")||[]].map(i=>(i.getAttribute("src")||"").split("/").pop()?.replace(".webp","")),
-       perks:[...s.children].filter(e=>e!==h&&e.querySelector('img[src*="/crew-skills/"]')).map(e=>({id:e.querySelector('img[src*="/crew-skills/"]').alt,text:txt(e)}))};
+       perks:[...s.querySelectorAll('img[src*="/crew-skills/"]')].map(img=>{let e=img.parentElement;for(let i=0;e&&e!==s&&i<5;i++,e=e.parentElement){if(e.querySelectorAll('img[src*="/crew-skills/"]').length===1&&txt(e).split("\n").length===2&&/%$/.test(txt(e)))return {id:img.alt,text:txt(e)};}return null;}).filter(Boolean)};
    }):[];
    result.crew_header=txt(crew?.firstElementChild);
  }
  if(result.tab==="Pro Loadouts"){
-   const b=[...main.querySelectorAll("button")].find(x=>txt(x)==="Try in Specs"&&x.getClientRects().length);
+   const b=[...main.querySelectorAll("button")].find(x=>x.textContent.trim()==="Try in Specs");
    const c=b?.parentElement?.parentElement;
-   if(c&&!/unlock this feature/i.test(txt(c))&&leaf(c,"AMMO")){
+   if(c&&c.getClientRects().length&&!/unlock this feature/i.test(txt(c))&&leaf(c,"AMMO")){
      const section=label=>leaf(c,label)?.parentElement;
      const ammo=section("AMMO");
      result.pro={ammo:[...ammo?.querySelectorAll('img[src*="/shells/"]')||[]].map(i=>({type:i.alt,count:txt(i.parentElement.querySelector(".count"))})),
@@ -89,9 +89,10 @@ def parse_snapshot(snapshot,tank_id,tab):
     if tab=="stats":
         r=snapshot.get("ranking",{}); cohort=r.get("cohort","")
         m=re.fullmatch(r"52[–-]56% players\s+([+\-−]?\d+(?:\.\d+)?\s*%)",cohort)
-        if not m or not any("Recent 30 Days" in x for x in r.get("period",[])):
+        if not m or not ("Recent 30 Days" in r.get("period",[]) or r.get("fixed_period") is True):
             raise EvidenceUnavailable("30-day 52–56% differential unavailable")
-        result.update(differential_pp=percent(m[1]),period_days=30,cohort="52–56%",cohort_players=None,cohort_battles=None,source_labels=r.get("body",[]))
+        overall=re.search(r"Updated [^\n]+\n([\d,]+)\nBattles",r.get("summary",""))
+        result.update(overall_30_day_battles=count(overall[1]) if overall else None,differential_pp=percent(m[1]),period_days=30,cohort="52–56%",cohort_players=None,cohort_battles=None,source_labels=r.get("body",[]))
     elif tab=="loadouts":
         tables={}; gaps=[]
         for name in ("Equipment (In-game)","Field Mods (In-game)","Consumables (In-game)"):
