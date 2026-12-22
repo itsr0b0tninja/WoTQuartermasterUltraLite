@@ -155,6 +155,7 @@ class ActualSetupTests(unittest.TestCase):
             self.assertEqual(empirical["field_evidence"]["matched_choices"],3)
             self.assertEqual(empirical["field_evidence"]["unmapped_choices"],2)
             self.assertIsNotNone(empirical["projection"])
+            self.assertTrue(any("since retrieval" in note for note in empirical["notes"]))
             available=service.calculate(58961,"Available",DEFAULTS)
             self.assertIsNot(available["priced"]["affordable"],True)
             # Simulated current connector snapshot with all stock modules installed.
@@ -169,6 +170,10 @@ class ActualSetupTests(unittest.TestCase):
                  "resource_fields":list(payload["resources"]),"sections":{k:{"status":"ok","sampled_at":100} for k in payload}}}
             a=service.calculate(58961,"Available",DEFAULTS,state)
             self.assertTrue(a["priced"]["affordable"],a["priced"])
+            self.assertEqual(a["current_configuration"]["equipment"],[])
+            self.assertEqual(a["current_configuration"]["gun"][0]["id"],modules["gun"]["id"])
+            self.assertEqual(a["current_configuration"]["gun"][0]["name"],modules["gun"]["name"])
+            self.assertEqual(a["current_configuration_quality"],"Live observation")
             self.assertEqual(a["priced"]["quality"],"estimate")
             self.assertGreater(a["priced"]["limits"]["credits"],0)
             self.assertTrue(all(x["purchase"]==0 for x in a["priced"]["rows"] if x["category"] in modules))

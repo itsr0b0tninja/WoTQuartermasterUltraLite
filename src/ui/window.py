@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from PySide6.QtCore import QByteArray, Qt, QTimer
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFormLayout, QFrame,
     QHBoxLayout, QMainWindow, QPlainTextEdit, QPushButton, QRadioButton, QSpinBox, QMessageBox,
-    QStackedWidget, QVBoxLayout, QWidget, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QProgressBar)
+    QStackedWidget, QVBoxLayout, QWidget, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QProgressBar, QGridLayout, QToolButton)
 
 from ..core.foundation import (DEFAULTS, MAX_NUMBER, POLICIES, VERSION,
                                 PRIORITY_SECONDS, GENERAL_SECONDS, rules)
@@ -21,7 +21,8 @@ from ..core.configuration_demand import ConfigurationDemand,evidence_identity
 from ..core.progression import ProgressionService,RouteEvidence,write_checklist
 from ..core.progress import ProgressAdvice, current_tank, latest_objective, objective_text, brief_step
 from ..core.affordability import AccountEvidence
-from .widgets import STYLE, SearchDropdown, label, panel, scroll_page
+from .widgets import STYLE, SearchDropdown, label, panel, scroll_page, DetailView, tone, primary, table_style
+from .presentation import route_sections, objective_meter, advice_sections, crew_sections, configuration_sections
 
 PAGES = ("Progress", "Research Path", "Calculator", "Tank Setup", "Settings")
 
@@ -81,6 +82,8 @@ class Window(QMainWindow):
         self.reference_vehicles = []
         self.garage_ids = None
         self.rendered_account_key = None
+        self.rendered_target_id = None
+        self.rendered_first_group = None
         self.setWindowTitle("Quartermaster Ultra Lite — v"+VERSION)
         self.setMinimumSize(680, 460)
         self.resize(900, 660)
@@ -94,13 +97,13 @@ class Window(QMainWindow):
         row = QHBoxLayout(header)
         row.setContentsMargins(14, 10, 14, 10)
         brand = label("Quartermaster Ultra Lite", "brand")
-        brand.setWordWrap(False)
-        row.addWidget(brand)
-        row.addStretch()
+        brand.setWordWrap(True)
+        row.addWidget(brand, 2)
         self.account_header = label("Account: unavailable\nRegion: —", "muted")
-        row.addWidget(self.account_header)
-        self.connection_header = label("Offline\nLast sync: never", "warning")
-        row.addWidget(self.connection_header)
+        row.addWidget(self.account_header, 1)
+        self.connection_header = label("Offline\nLast sync: never", "badge")
+        tone(self.connection_header,"warning")
+        row.addWidget(self.connection_header, 1)
         outer.addWidget(header)
         self.account_selector = SearchDropdown("Select saved account")
         self.account_selector.setAccessibleName("Select saved account offline")
@@ -117,6 +120,7 @@ class Window(QMainWindow):
         builders = (self.progress, self.research_path, self.calculator, self.tank_setup, self.settings_page)
         for name, builder in zip(PAGES, builders):
             button = QPushButton(name)
+            button.setProperty("nav",True)
             button.setCheckable(True)
             self.nav.addButton(button)
             self.buttons[name] = button
@@ -171,6 +175,7 @@ class Window(QMainWindow):
         state=self.accounts.view()
         stamp=datetime.fromtimestamp(state["last_sync"], timezone.utc).strftime("%d %b %Y %H:%M UTC") if state else "never"
         self.connection_header.setText(c.status+"\nLast sync: "+stamp)
+        tone(self.connection_header,"success" if state and state["live"] else "cached" if state else "warning")
         self.sync_button.setEnabled(c.ready() and c.manual is None)
         self.connector_region.setEnabled(not self.accounts.connected)
         note=c.status+("\n"+c.note if c.note else "")
@@ -213,6 +218,7 @@ class Window(QMainWindow):
             self.statusBar().showMessage("Account storage unavailable; saved data retained.")
             self.account_header.setText("Account data unavailable")
             self.connection_header.setText("Storage error")
+            tone(self.connection_header,"error")
             self.account_selector.hide()
             self.clear_account_view()
             self.set_garage(None)
@@ -239,11 +245,15 @@ class Window(QMainWindow):
             self.statusBar().showMessage(self.settings.warning or "No saved account • live sync not available")
             self.account_header.setText("Account: unavailable\nRegion: —")
             self.connection_header.setText("Offline\nLast sync: never")
+            tone(self.connection_header,"warning")
             self.clear_account_view()
             self.set_garage(None)
             return
         if self.rendered_account_key != state["account_key"]:
             self.rendered_account_key=state["account_key"]
+            for view in (self.route_steps,self.route_crew,self.recommendations,self.setup_results):view.clear_folds()
+            self.rendered_target_id=None;self.rendered_first_group=None
+            self.clear_account_view()
             self.invalidate_calculation()
             self.invalidate_setup()
             self.setup_tank.set_current_data(None)
@@ -251,8 +261,9 @@ class Window(QMainWindow):
         self.account_header.setText(f"{state['username'] or 'Unknown username'}\nRegion: {state['region'].upper()}")
         stamp = datetime.fromtimestamp(state["last_sync"], timezone.utc).strftime("%d %b %Y %H:%M UTC")
         self.connection_header.setText(("Connected" if state["live"] else "Offline • cached data") + "\nLast sync: " + stamp)
+        tone(self.connection_header,"success" if state["live"] else "cached")
         self.statusBar().showMessage(self.settings.warning or ("Connected account" if state["live"] else "Cached account selected • live sync not available"))
-        self.clear_account_view()
+        if not state.get("progression"):self.clear_account_view()
         self.set_garage(state["sections"].get("garage"))
         membership=state["sections"].get("ownership")
         garage=state["sections"].get("garage")
@@ -262,9 +273,15 @@ class Window(QMainWindow):
             self.refresh_setup_tanks()
         progression = state["progression"]
         if progression:
+            target_id=progression["target"].get("tank_id")
+            if target_id!=self.rendered_target_id:
+                self.clear_account_view()
+                self.route_steps.clear_folds();self.route_crew.clear_folds()
+                self.rendered_target_id=target_id;self.rendered_first_group=None
             name = progression["target"].get("name")
             title = name if isinstance(name, str) and name.strip() else "Saved target"
-            self.target_tank.setText("Target tank: " + title)
+            role=progression["target"].get("role") or progression["target"].get("official_role") or progression["target"].get("vehicle_class")
+            self.target_tank.setText("Target tank: "+title+(" · "+role if role else ""))
             self.render_route(state)
         self.refresh_progress_crew(state)
         if progression:self.render_advice(self.accounts.view())
@@ -459,7 +476,8 @@ class Window(QMainWindow):
         # Crew selection is independent of the immediate resource objective.
         # Display freshly verified named perk changes even during path refresh;
         # do not display stale spending proposals.
-        self.recommendations.setText("\n".join([a["text"] for a in self.perk_advice]+["Rechecking setup changes against the current route…"]))
+        message="Rechecking setup changes against the current route…"
+        self.recommendations.render("\n".join([a["text"] for a in self.perk_advice]+[message]),advice_sections(self.perk_advice),message=message)
 
     def render_advice(self,state):
         p=state.get("progression") or {};t=p.get("target") or {}
@@ -472,24 +490,30 @@ class Window(QMainWindow):
             # Persisted advice is deliberately marked cached and cannot become
             # an instruction to spend or select a perk without fresh evidence.
             prior=[a.get("text","") for a in p.get("recommendations",[]) if a.get("text")]
-            self.recommendations.setText("Cached advice — reconnect to verify."+("\n"+"\n".join(prior) if prior else ""));return
+            message="Cached advice — reconnect to verify."
+            self.recommendations.render(message+("\n"+"\n".join(prior) if prior else ""),advice_sections(p.get("recommendations",[])),message=message);return
         identity=self.advice_identity(state)
         if self.route_failed_token is not None and self.route_failed_token==self.route_identity(state):
             self.recommendations.setText("Route could not be verified; waiting for new evidence before spending.");return
         if identity is None or identity!=self.advice_token or self.advice_future is not None or not self.advice_result:
             self.show_rechecking_advice();return
         result=self.advice_result;lines=[a["text"] for a in result["recommendations"]]
-        if result.get("evidence_status")=="evidence_unavailable":lines.append("Optional setup statistics unavailable; necessary preparation retained.")
-        elif result["status"]!="live":lines.append("Configuration or current route evidence unavailable; waiting for sync.")
-        self.recommendations.setText("\n".join(lines) or "No changes required.")
+        message=""
+        if result.get("evidence_status")=="evidence_unavailable":message="Optional setup statistics unavailable; necessary preparation retained."
+        elif result["status"]!="live":message="Configuration or current route evidence unavailable; waiting for sync."
+        elif not lines:message="No changes required."
+        self.recommendations.render("\n".join(lines+([message] if message else [])),advice_sections(result["recommendations"]),message=message)
 
     def render_route(self,state):
         p=state["progression"];t=p["target"];rows=p["route"];meta=t.get("route_meta") or {}
         def number(v):return f"{v:,}" if type(v) is int else "unknown"
+        self.objective_progress.hide()
+        sections=[];notes=[];message=""
         if t.get("status")=="completed":
             self.progress_tank.setText("Current progression tank: "+t.get("name","Target"))
             self.objective.setText("Target prepared; remaining improvements saved to TXT.")
-            self.route_steps.setText("Target completed. "+meta.get("checklist_path",""))
+            tone(self.objective,"success")
+            message="Target completed. "+meta.get("checklist_path","")
             self.next_objectives.setText("Select a new target when ready.")
         elif rows:
             r=rows[0]
@@ -500,30 +524,42 @@ class Window(QMainWindow):
                 r=latest_objective(r,e,self.settings.values)
             tank=next((v for v in self.reference_vehicles if v["id"]==tid),None)
             name=tank["name"] if tank else r.get("tank_name","Unknown") if tid==r.get("tank_id") else None
-            self.progress_tank.setText("Current progression tank: "+(name or "not yet verified"))
+            role=""
+            if tank:
+                try:
+                    official=resolve(tank)
+                    role=official.role or (official.vehicle_class if official.status=="class-only" else "Role unavailable")
+                except ValueError:role="Role unavailable"
+            self.progress_tank.setText("Current progression tank: "+(name or "not yet verified")+(" · "+role if role else ""))
             self.objective.setText(objective_text(r,cached=not live))
-            self.next_objectives.setText("\n".join(brief_step(x) for x in rows[1:3]) or "No further confirmed steps.")
-            grouped=[];last=None
-            for index,r in enumerate(rows):
-                group=(r.get("tank_name","Unknown"),r.get("official_role"))
-                if group!=last:grouped.append("\n"+group[0]+(" • "+group[1] if group[1] else ""));last=group
-                grouped.append(("▶ Current: " if index==0 else "  • ")+brief_step(r))
-            grouped+=meta.get("notes",[])
-            if meta.get("limited"):grouped.append("Bounded search: additional alternatives may exist.")
-            self.route_steps.setText("\n".join(grouped))
+            tone(self.objective,"" if live else "cached")
+            objective_meter(self.objective_progress,r)
+            self.next_objectives.render("\n".join(brief_step(x) for x in rows[1:3]) or "No further confirmed steps.",
+                 [("next","Upcoming actions",[(str(i+1),brief_step(x),"Optional" if x.get("mandatory") is False else "Required" if x.get("mandatory") is True else "Verify") for i,x in enumerate(rows[1:3])],True)] if len(rows)>1 else [],
+                 message="" if len(rows)>1 else "No further confirmed steps.")
+            sections=route_sections(rows,self.reference_vehicles)
+            if sections and sections[0][0]!=self.rendered_first_group:
+                self.rendered_first_group=sections[0][0]
+                self.route_steps.expanded[self.rendered_first_group]=True
+            notes=list(meta.get("notes",[]))
+            if meta.get("limited"):notes.append("Bounded search: additional alternatives may exist.")
         else:
-            self.objective.setText("Preparing research path…" if self.route_service else "Waiting for reference data to calculate the research path.")
-            self.route_steps.setText(self.objective.text())
+            message="Preparing research path…" if self.route_service else "Waiting for reference data to calculate the research path."
+            self.progress_tank.setText("Current tank: not yet verified")
+            self.next_objectives.setText("No objectives available.")
+            self.objective.setText(message);tone(self.objective,"warning")
         if t.get("status")!="completed":
             if self.route_future is not None:
-                message=("Recalculating route…" if rows else
-                         "Calculating research path… The first calculation may take a few minutes.")
-                self.objective.setText(self.objective.text()+"\n"+message if rows else message)
-                self.route_steps.setText(message+"\n"+self.route_steps.text() if rows else message)
+                message="Recalculating route…" if rows else "Calculating research path… The first calculation may take a few minutes."
             elif self.route_failed_token is not None and self.route_failed_token==self.route_identity(state):
                 message="Research path calculation failed; waiting for changed settings or account data. See the application log."
+            else:message=message if not rows else ""
+            if message:
+                tone(self.objective,"error" if "failed" in message else "warning")
                 self.objective.setText(self.objective.text()+"\n"+message if rows else message)
-                self.route_steps.setText(message+"\n"+self.route_steps.text() if rows else message)
+        if notes:sections.append(("notes","Route evidence and forecasts",[("Note",n,"") for n in notes],True))
+        route_text="\n".join([message]+[title+"\n"+"\n".join(row[1] for row in entries) for _,title,entries,_ in sections]).strip()
+        self.route_steps.render(route_text,sections,message=message)
         self.route_totals.setText("Estimated XP: "+number(meta.get("remaining_xp"))+"   |   Estimated credits: "+number(meta.get("remaining_credits"))+" • "+meta.get("quality","awaiting evidence"))
 
     def set_reference(self, cache, note):
@@ -604,10 +640,12 @@ class Window(QMainWindow):
         self.progress_tank.setText("Current tank: unavailable")
         self.target_tank.setText("Target tank: none selected")
         self.objective.setText("No active route. Select a target in Calculator once tank data is available.")
+        self.objective_progress.hide();tone(self.objective,"")
         self.next_objectives.setText("No objectives available.")
         self.recommendations.setText("Account and configuration data unavailable.")
         self.route_totals.setText("Estimated XP: —   |   Estimated credits: —")
         self.route_steps.setText("No active progression route.")
+        self.rendered_first_group=None
         if hasattr(self,"route_crew"):self.route_crew.setText("")
         self.progress_crew_watch=[];self.crew_roster_watch=False
 
@@ -620,21 +658,21 @@ class Window(QMainWindow):
     def progress(self):
         page, layout = scroll_page()
         box, body = panel("Active progression")
-        self.progress_tank = label("Current tank: unavailable")
-        self.target_tank = label("Target tank: none selected")
-        body.addWidget(self.progress_tank)
-        body.addWidget(self.target_tank)
+        self.progress_tank = label("Current tank: unavailable","metric")
+        self.target_tank = label("Target tank: none selected","metric")
+        tanks=QHBoxLayout();tanks.addWidget(self.progress_tank,1);tanks.addWidget(self.target_tank,1);body.addLayout(tanks)
         layout.addWidget(box)
         box, body = panel("Current objective")
         self.objective = label("No active route. Select a target in Calculator once tank data is available.", "muted")
         body.addWidget(self.objective)
+        self.objective_progress=QProgressBar();self.objective_progress.hide();body.addWidget(self.objective_progress)
         layout.addWidget(box)
         box, body = panel("Next two objectives")
-        self.next_objectives = label("No objectives available.", "muted")
+        self.next_objectives = DetailView("No objectives available.")
         body.addWidget(self.next_objectives)
         layout.addWidget(box)
         box, body = panel("Changes needing attention")
-        self.recommendations = label("Account and configuration data unavailable.", "muted")
+        self.recommendations = DetailView("Account and configuration data unavailable.")
         body.addWidget(self.recommendations)
         layout.addWidget(box)
         layout.addStretch()
@@ -645,9 +683,9 @@ class Window(QMainWindow):
         box, body = panel("Remaining research and acquisition")
         self.route_totals = label("Estimated XP: —   |   Estimated credits: —", "accent")
         body.addWidget(self.route_totals)
-        self.route_steps = label("No active progression route.", "muted")
+        self.route_steps = DetailView("No active progression route.")
         body.addWidget(self.route_steps)
-        self.route_crew=label("", "muted");body.addWidget(self.route_crew)
+        self.route_crew=DetailView();body.addWidget(self.route_crew)
         layout.addWidget(box)
         layout.addStretch()
         return page
@@ -660,44 +698,48 @@ class Window(QMainWindow):
         group = QButtonGroup(box)
         group.addButton(self.by_role);group.addButton(self.by_tank)
         self.by_role.setChecked(True)
-        body.addWidget(self.by_role);body.addWidget(self.by_tank)
+        mode_row=QHBoxLayout();mode_row.addWidget(self.by_role);mode_row.addWidget(self.by_tank);body.addLayout(mode_row)
         self.calc_modes = QStackedWidget()
-        role_page = QWidget();form = QFormLayout(role_page)
+        role_page = QWidget();form = QGridLayout(role_page)
+        form.setContentsMargins(0,0,0,0);form.setColumnStretch(1,1);form.setColumnStretch(3,1)
         self.calc_class = choice(CLASSES.values())
         self.calc_role = QComboBox()
-        form.addRow("Class",self.calc_class);form.addRow("Official role",self.calc_role)
+        form.addWidget(label("Class"),0,0);form.addWidget(self.calc_class,0,1)
+        form.addWidget(label("Official role"),0,2);form.addWidget(self.calc_role,0,3)
         self.nation = SearchDropdown("All nations")
-        self.nation.setEnabled(False);form.addRow("Nation", self.nation)
-        tiers = QWidget();tier_layout = QHBoxLayout(tiers)
+        self.nation.setEnabled(False);form.addWidget(label("Nation"),1,0);form.addWidget(self.nation,1,1,1,3)
+        tiers = QWidget();tier_layout = QGridLayout(tiers)
         tier_layout.setContentsMargins(0,0,0,0);self.tiers = {}
         for i,name in enumerate(("I","II","III","IV","V","VI","VII","VIII","IX","X","XI"),1):
-            check=QCheckBox(name);check.setChecked(i>=6);self.tiers[i]=check;tier_layout.addWidget(check)
-        form.addRow("Tiers",tiers);self.calc_modes.addWidget(role_page)
+            check=QCheckBox(name);check.setChecked(i>=6);self.tiers[i]=check;tier_layout.addWidget(check,(i-1)//6,(i-1)%6)
+        form.addWidget(label("Tiers"),2,0);form.addWidget(tiers,2,1,1,3);self.calc_modes.addWidget(role_page)
         tank_page=QWidget();tank_form=QFormLayout(tank_page)
         self.calc_tank=SearchDropdown("Tank database unavailable");self.calc_tank.setEnabled(False)
         tank_form.addRow("Tank",self.calc_tank);self.calc_modes.addWidget(tank_page)
         self.by_role.toggled.connect(lambda checked:self.calc_modes.setCurrentIndex(0 if checked else 1))
         body.addWidget(self.calc_modes)
         actions=QHBoxLayout()
-        self.calculate=unavailable_button("Calculate");self.cancel_calculation=unavailable_button("Cancel")
+        self.calculate=primary(unavailable_button("Calculate"));self.cancel_calculation=unavailable_button("Cancel")
         actions.addWidget(self.calculate);actions.addWidget(self.cancel_calculation);body.addLayout(actions)
         self.calc_note=label("Tomato.gg • EU • Recent 30 days • 52–56% players • 24-hour cache", "muted")
         body.addWidget(self.calc_note);layout.addWidget(box)
         box,body=panel("Results")
         self.calc_results=label("No calculation yet.","muted");body.addWidget(self.calc_results)
         self.rank_progress=QProgressBar();self.rank_progress.hide();body.addWidget(self.rank_progress)
-        self.result_table=QTableWidget(0,8)
-        self.result_table.setHorizontalHeaderLabels(("Rank","Tank","Tier / nation","Official role","Differential","Cohort players / battles","EU 30d battles (all)","Cache"))
+        self.result_table=table_style(QTableWidget(0,8))
+        self.result_table.setHorizontalHeaderLabels(("Rank","Tank","Tier / nation","Official role","Differential","Cohort players\n/ battles","EU 30d battles\n(all)","Cache"))
         self.result_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.result_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.result_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.result_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.result_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        for i,width in enumerate((54,158,100,108,101,132,115,105)):self.result_table.setColumnWidth(i,width)
         self.result_table.horizontalHeader().setStretchLastSection(True)
         self.result_table.verticalHeader().hide()
-        self.result_table.setMinimumHeight(240)
+        self.result_table.setMinimumHeight(330)
+        self.result_table.setAccessibleName("Top ten measured tank ranking results")
         self.result_table.itemSelectionChanged.connect(self.update_calculator_controls)
         body.addWidget(self.result_table)
-        self.confirm_target=unavailable_button("Confirm selected target");body.addWidget(self.confirm_target)
+        self.confirm_target=primary(unavailable_button("Confirm selected target"));body.addWidget(self.confirm_target)
         self.calculate.clicked.connect(self.start_calculation)
         self.cancel_calculation.clicked.connect(self.cancel_rank)
         self.confirm_target.clicked.connect(self.confirm_calculation_target)
@@ -732,6 +774,8 @@ class Window(QMainWindow):
         if self.rank_search:self.rank_search.cancelled=True
         self.result_rows=[];self.preview_account=None;self.preview_generation=None
         self.result_table.setRowCount(0)
+        self.result_table.setMinimumHeight(140)
+        tone(self.calc_results,"")
         self.calc_results.setText("No calculation yet.")
         self.rank_progress.hide();self.update_calculator_controls()
 
@@ -833,7 +877,15 @@ class Window(QMainWindow):
                 number(r.get("cohort_players"))+" / "+number(r.get("cohort_battles")),
                 number(r.get("overall_battles")), "Not requested" if manual else f"{status.capitalize()} • {age}h" if age is not None else status)
             for j,value in enumerate(values):
-                item=QTableWidgetItem(value);table.setItem(i,j,item)
+                item=QTableWidgetItem(value);item.setToolTip(value)
+                if j in (0,4,5,6):item.setTextAlignment(Qt.AlignmentFlag.AlignRight|Qt.AlignmentFlag.AlignVCenter)
+                if j==4 and not manual:
+                    from PySide6.QtGui import QColor
+                    item.setForeground(QColor("#8ee1b6" if r["differential_pp"]>=0 else "#f0c879"))
+                table.setItem(i,j,item)
+        table.resizeRowsToContents()
+        table.setMinimumHeight(max(140,table.horizontalHeader().height()+sum(table.rowHeight(i) for i in range(len(rows)))+22))
+        tone(self.calc_results,"warning" if "incomplete" in message.lower() or "stale" in message.lower() else "")
         if len(rows)==1:table.selectRow(0)
         self.update_calculator_controls()
 
@@ -875,15 +927,15 @@ class Window(QMainWindow):
         self.setup_mode = choice(("Best", "Available"))
         form.addRow("Setup mode", self.setup_mode)
         body.addLayout(form)
-        self.configure = unavailable_button("Calculate setup")
+        self.configure = primary(unavailable_button("Calculate setup"))
         self.configure.clicked.connect(lambda *_:self.start_setup())
         self.setup_tank.selectionChanged.connect(lambda *_:self.invalidate_setup())
         self.setup_mode.currentTextChanged.connect(lambda *_:self.recalculate_setup())
         body.addWidget(self.configure)
-        body.addWidget(label("Reference and Available views retain observed configuration and affordability. Optional empirical recommendations are being implemented in Sections 03/04.", "muted"))
+        body.addWidget(label("Best shows recommended configuration without affordability checks. Available uses verified account resources and protected reserves.", "muted"))
         layout.addWidget(box)
         box, body = panel("Configuration")
-        self.setup_results = label("No setup calculated.", "muted")
+        self.setup_results = DetailView("No setup calculated.")
         body.addWidget(self.setup_results)
         layout.addWidget(box)
         layout.addStretch()
@@ -897,6 +949,7 @@ class Window(QMainWindow):
         if not hasattr(self,"setup_results"):return
         self.setup_epoch+=1
         self.setup_last=None
+        self.setup_results.clear_folds()
         v=next((v for v in self.reference_vehicles if v["id"]==self.setup_tank.current_data()),None)
         try:
             r=resolve(v) if v else None
@@ -934,11 +987,13 @@ class Window(QMainWindow):
     def refresh_progress_crew(self,state):
         if not state or not self.setup_service or not hasattr(self.setup_service,"crew") or not state.get("progression") or state["progression"]["target"].get("status")=="completed":
             self.progress_crew_watch=[];self.crew_roster_watch=False;self.progress_crew_token=None;self.progress_crew_plan=None;self.perk_advice=[]
+            self.route_crew.setText("")
             return
         progress=state["progression"];t=progress["target"];tid=t.get("tank_id")
         route=progress.get("route") or []
         if not tid:
             self.progress_crew_watch=[];self.crew_roster_watch=False;self.progress_crew_token=None;self.progress_crew_plan=None;self.perk_advice=[]
+            self.route_crew.setText("")
             return
         source=next((x.get("crew_source_tank_id",x.get("tank_id")) for x in route if isinstance(x,dict) and type(x.get("crew_source_tank_id",x.get("tank_id"))) is int and x.get("crew_source_tank_id",x.get("tank_id"))!=tid),t.get("crew_source") or tid)
         try:
@@ -954,7 +1009,7 @@ class Window(QMainWindow):
                 if e.live and (route or (e.vehicle(tid) or {}).get("inventory_id")) and (source==tid or self.settings.values["crew_movement"]) and plan.get("binding") and plan["binding"]!=t.get("crew_binding"):
                     self.accounts.save_crew_binding(state["account_key"],t,plan["binding"])
             plan=self.progress_crew_plan
-            if not plan:return
+            if not plan:self.route_crew.setText("");return
             self.progress_crew_watch=plan.get("watch_ids",[]);self.crew_roster_watch=plan.get("watch_roster",False)
             # Named selectable perks only. For transient crew, use the current
             # tank's own role; target-bound members keep their target plan.
@@ -970,7 +1025,7 @@ class Window(QMainWindow):
                     advice.extend(a for a in local.get("advice",[]) if a["kind"]=="perk" and a.get("crew_id") in mounted-target_members)
                     self.progress_crew_watch=list(dict.fromkeys(self.progress_crew_watch+local.get("watch_ids",[])))
             self.perk_advice=advice if e.live else []
-            self.route_crew.setText("\n".join(self.crew_lines(plan,True)))
+            self.route_crew.render("\n".join(self.crew_lines(plan,True)),crew_sections(plan,True),message="Destination crew · "+plan.get("tank_name","")+" · "+plan.get("statistics_status","missing") if plan.get("members") else "Destination crew seat layout unavailable.")
         except (ValueError,KeyError,TypeError,OSError,sqlite3.Error):
             self.progress_crew_watch=[];self.crew_roster_watch=False;self.progress_crew_token=None;self.perk_advice=[]
             self.route_crew.setText("Crew plan unavailable; waiting for verified reference/account data.")
@@ -1049,12 +1104,14 @@ class Window(QMainWindow):
         lines=[f"{r['tank']['name']} — {r['official_role']} ({r['mode']})",
                "Published stock configuration" if r["stock_fit"] else "Observed compatible module configuration",
                "Full-loadout credit buffer: "+("unknown" if r["buffer"] is None else f"{r['buffer']:,}")+" ("+r["buffer_quality"]+")"]
+        summary=list(lines)
         if r["priced"]:
             p=r["priced"]
             lines += ["Basket affordability: "+({True:"within permitted balances",False:"not affordable",None:"not established"}[p["affordable"]])+" ("+p["quality"]+")",
                       "Known purchase total: "+coins(p["total"]),
                       "Protected buffer: "+coins(None if p["limits"]["buffer"] is None else {"credits":p["limits"]["buffer"]}),
                       "Immediate objective reserve: "+coins(None if p["limits"]["objective_reserved"] is None else {"credits":p["limits"]["objective_reserved"]})]
+            summary=list(lines)
             for row in p["rows"]:
                 lines.append(f"{row['category']} — {row['name']} ×{row['count']} | mounted {row['mounted']}, included {row['included']}, depot {row['depot']}, buy {row['purchase']} | {coins(row['cost'])} ({row['price_source']})")
                 for removal in row.get("removals",[]):lines.append("  Demount from "+removal["name"]+" | "+("1 kit" if removal["kits"] else coins(removal["fee"])))
@@ -1063,9 +1120,16 @@ class Window(QMainWindow):
         else:
             for item in r["items"]:
                 category=item["category"]
-                if "slot" in item:category+=f" slot {item['slot']+1}"
+                if item.get("slot") is not None:category+=f" slot {item['slot']+1}"
                 cats=", ".join(item.get("slot_categories",[]))
                 lines.append(f"{category} — {item['name']} ×{item['count']}"+(f" | {cats} slot" if cats else ""))
+        sections=configuration_sections(r)
+        if r["priced"]:
+            p=r["priced"];afford={True:"Within permitted balances",False:"Not affordable",None:"Not established"}[p["affordable"]]
+            sections.insert(0,("budget","Available costs and protected funds",[("Affordability",afford,p["quality"]),("Purchase total",coins(p["total"]),"Known costs only"),("Wallet reserve",coins(None if p["limits"]["buffer"] is None else {"credits":p["limits"]["buffer"]}),""),("Objective reserve",coins(None if p["limits"]["objective_reserved"] is None else {"credits":p["limits"]["objective_reserved"]}),"")],True))
+        else:sections.insert(0,("buffer","Reference costs",[("Full-loadout reserve",str(r["buffer"])+" credits" if r["buffer"] is not None else "Unknown",r["buffer_quality"])],True))
+        if r["priced"] and (p["blocked"] or p["unknown"]):sections.append(("blocked","Deferred / unverified", [("Verify",x,"") for x in p["blocked"]+p["unknown"]],True))
+        start=len(lines)
         field=r.get("field_plan") or {}
         if field.get("status") not in (None,"not_applicable"):
             lines.append("Field modifications — published reference; "+("verified existing unlocks and paid choices" if (r.get("field_budget") or {}).get("status")=="known_state" else "existing unlocks and paid choices unverified"))
@@ -1089,6 +1153,8 @@ class Window(QMainWindow):
         for slot,categories in r.get("slot_suggestions",[]):
             unlock=field.get("slot") or {}
             lines.append(f"Slot {slot+1}: candidate specialisation {', '.join(categories)} — field step {unlock.get('step','?')} ({coins(unlock.get('cost'))} XP unlock evidence, current state unknown)")
+        if len(lines)>start:sections.append(("fields","Field modifications and slot specialisations",[("Forecast",x,"") for x in lines[start:]],False))
+        start=len(lines)
         if r.get("crew_budget"):
             cb=r["crew_budget"]
             lines.append("Crew training forecast: "+coins(cb["total"])+" ("+cb["status"]+")")
@@ -1098,15 +1164,21 @@ class Window(QMainWindow):
                 lines.append("Loadout + crew forecast: "+coins(joint))
             for t in cb["rows"]:
                 lines.append("  "+t["name"]+" — "+coins({k:t["quote"][k] for k in ("credits","gold") if t["quote"][k]})+" ("+t["quote"]["quality"]+")")
+        if len(lines)>start:sections.append(("crew_budget","Crew training costs",[("Forecast",x,"") for x in lines[start:]],True))
         if r.get("crew_plan"):
             lines.extend(self.crew_lines(r["crew_plan"],r["mode"]=="Available"))
+            plan=r["crew_plan"]
+            sections.append(("crew_status","Crew evidence",[("Source",plan.get("statistics_status","missing"),"Popularity priority, not measured training order")],True))
+            sections.extend(crew_sections(plan,r["mode"]=="Available"))
             self.setup_crew_watch=r["crew_plan"].get("watch_ids",[]);self.setup_roster_watch=r["crew_plan"].get("watch_roster",False)
+        start=len(lines)
         if r.get("projection"):
             lines.append("Reference projected physical stats (not live): "+", ".join(f"{k}: {v:.2f}" for k,v in r["projection"].items() if isinstance(v,(int,float)) and k in ("view","still","moving","power","dpm","hp")))
         if r.get("projection_unknown"):lines.append("Unmodelled effects: "+", ".join(r["projection_unknown"]))
         lines.extend(r["notes"])
         if not r["complete"]:lines.append("Partial setup: destination crew and/or deferred improvements remain.")
-        self.setup_results.setText("\n".join(lines))
+        if len(lines)>start:sections.append(("evidence","Evidence, reference stats and deferred changes",[("Note",x,"") for x in lines[start:]],True))
+        self.setup_results.render("\n".join(lines),sections,message="\n".join(summary[:2]))
         self.logger.info("SETUP_CALCULATED tank=%s mode=%s complete=%s",r["tank"]["id"],r["mode"],r["complete"])
         self.setup_watch=r["watch_ids"]
         self.refresh_connector_priority()
@@ -1119,6 +1191,8 @@ class Window(QMainWindow):
         self.setting_status.setVisible(bool(self.settings.warning))
         body.addWidget(self.setting_status)
         form = QFormLayout()
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         for key, name in (
             ("spending", "Progression spending"), ("wallet_base", "Wallet base reserve (credits)"),
             ("wallet_multiplier", "Replenishment multiplier"), ("free_xp_enabled", "Allow Free XP"),
@@ -1134,6 +1208,7 @@ class Window(QMainWindow):
             self.controls[key] = field
             form.addRow(name, field)
         body.addLayout(form)
+        body.addWidget(label("Minimal: essential progression only. Optimal: ordinary improvements and owned upgrades. Full: compatible variants within resource limits. Tier I–V remain Minimal.", "muted"))
         restore = QPushButton("Restore wallet defaults")
         restore.clicked.connect(lambda: self.update_settings({"wallet_base": DEFAULTS["wallet_base"],
                                                                "wallet_multiplier": DEFAULTS["wallet_multiplier"]}))
@@ -1189,12 +1264,11 @@ class Window(QMainWindow):
         for button in (self.app_check,self.app_install,self.app_restart):body.addWidget(button)
         layout.addWidget(box)
         box, body = panel("Statistics")
-        body.addWidget(label("Tomato.gg EU • Recent 30 days • 52–56% players. Retrieved on demand; local cache expires after 24 hours.", "muted"))
+        body.addWidget(label("EU · Recent 30 days · 52–56% players","accent"))
+        body.addWidget(label("Tomato.gg • On demand • 24-hour local cache", "muted"))
         layout.addWidget(box)
         box, body = panel("Rules")
-        self.rules_view = QPlainTextEdit()
-        self.rules_view.setReadOnly(True)
-        self.rules_view.setMinimumHeight(230)
+        self.rules_view = DetailView()
         body.addWidget(self.rules_view)
         self.refresh_rules()
         layout.addWidget(box)
@@ -1238,7 +1312,8 @@ class Window(QMainWindow):
         self.request_route(self.accounts.view() if self.accounts else None)
 
     def refresh_rules(self):
-        self.rules_view.setPlainText("\n\n".join(title + "\n" + text for title, text in rules(self.settings.values)))
+        entries=rules(self.settings.values)
+        self.rules_view.render("\n\n".join(title+"\n"+text for title,text in entries),[(title,title,[("",text,"")],False) for title,text in entries])
 
     def refresh_log(self):
         try:
@@ -1266,6 +1341,7 @@ class Window(QMainWindow):
         if self.updates and self.updates.future is not None:
             self.statusBar().showMessage("Wait for the current update operation to finish.")
             event.ignore();return
+        self.setup_close_pending=True
         if self.updates:self.updates.close()
         try:
             self.settings.save(geometry=bytes(self.saveGeometry().toBase64()).decode("ascii"))

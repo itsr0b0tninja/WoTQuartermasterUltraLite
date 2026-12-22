@@ -1,5 +1,5 @@
 """Factual configuration, fitting definitions and necessary provision costs."""
-import json,sqlite3
+import json,sqlite3,time
 from itertools import product
 from math import floor, isfinite
 from .compatibility import records, observed, compact_id
@@ -348,7 +348,8 @@ class SetupService:
         pro=(pro_evidence.data or {}) if pro_evidence else {}
         notes=[]
         for name,ev in (("Loadout analytics",analytics),("Public player build",pro_evidence)):
-            notes.append(name+": "+(ev.status if ev else "unavailable"))
+            age=(" · "+str(max(0,int((time.time()-ev.retrieved_at)/3600)))+"h since retrieval") if ev and ev.retrieved_at is not None else ""
+            notes.append(name+": "+(ev.status if ev else "unavailable")+age)
         quality="reference or live prices"
         known_unowned=isinstance(live,dict) and "inventory_id" in live and live["inventory_id"] is None
         owned=isinstance(live,dict) and live.get("inventory_id") is not None
@@ -462,7 +463,16 @@ class SetupService:
             if fact:
                 field_effects=field["effects"] if mode=="Best" and fieldrow else active_field_effects(field,live)[0]
                 projection,unsupported=configured_projection(fact["attrs"],selected_equipment+[i for i in items if i["category"]=="consumables"]+field_effects,fact["mechanics"],self.crew.ref.layout(tank) or [])
-        result=dict(tank=vehicle,official_role=official.role or official.vehicle_class,mode=mode,items=items,priced=priced,buffer=buffer,buffer_quality=quality,stock_fit=sig==stock,
+        current_configuration={}
+        native_categories=dict(MODULES,ammunition="ammunition",equipment="equipment",consumables="consumables")
+        catalogue_names={(i["category"],i["id"]):i["name"] for group in cat.values() for i in group}
+        for category,quantities in installed.items():
+            current_configuration[category]=[]
+            for mid,amount in quantities.items():
+                name=catalogue_names.get((category,mid))
+                if name is None:name=self.ref.item(category,native_categories[category],mid)["name"]
+                current_configuration[category].append({"id":mid,"name":name,"count":amount})
+        result=dict(current_configuration=current_configuration,current_configuration_quality="Live observation" if e.live else "Cached observation",tank=vehicle,official_role=official.role or official.vehicle_class,mode=mode,items=items,priced=priced,buffer=buffer,buffer_quality=quality,stock_fit=sig==stock,
                     complete=False,notes=notes,watch_ids=[i["id"] for i in items],crew_plan=self.crew.plan(tank,state,settings),field_plan=field,field_budget=fb,
                     recommendation_status="evidence_available" if analytics and analytics.data else "evidence_unavailable",module_choice=module_choice,module_signature=sig,equipment_evidence=eqrow,field_evidence=fieldrow,projection=projection,projection_unknown=unsupported)
         if partial_target and priced and priced["affordable"] is not True:

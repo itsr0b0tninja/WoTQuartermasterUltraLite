@@ -3,7 +3,7 @@ import tempfile
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QToolButton
 from src.core.foundation import Settings, setup_logging, DEFAULTS
 from src.ui.window import Window, PAGES
 from src.ui.widgets import SearchDropdown
@@ -48,9 +48,9 @@ class UITests(unittest.TestCase):
         w = self.window
         w.controls["wallet_base"].setValue(12345)
         w.controls["gold_enabled"].setChecked(True)
-        self.assertIn("12,345", w.rules_view.toPlainText())
-        self.assertIn("Gold: On", w.rules_view.toPlainText())
-        self.assertTrue(w.rules_view.isReadOnly())
+        self.assertIn("12,345", w.rules_view.text())
+        self.assertIn("Gold: On", w.rules_view.text())
+        self.assertTrue(w.rules_view.findChildren(QToolButton))
         self.assertEqual(Settings(self.root.name).values["wallet_base"], 12345)
         w.update_settings({}, reset=True)
         self.assertEqual(self.settings.values, DEFAULTS)
