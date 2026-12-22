@@ -146,7 +146,7 @@ class OfficialRouteTests(unittest.TestCase):
                 self.assertTrue(forecasts)
                 self.assertTrue(all(x['tank_id']==58705 and x['kind'] in ('purchase_module','mount_module') and not x['mandatory'] for x in forecasts))
                 self.assertEqual({x['item_id'] for x in forecasts},{35922,22357})
-                self.assertTrue(any('Optional equipment and crew' in x for x in route['notes']))
+                self.assertTrue(any('Optional setup advice' in x for x in route['notes']))
                 self.assertFalse(any(x['tank_id']==59473 and x['kind'] in ('purchase_module','mount_module') for x in route['steps']))
                 self.assertFalse(any(x.get('demount_kits') for x in route['steps']))
                 self.assertEqual(len([x['item_id'] for x in route['steps'] if x['kind']=='research']),len(set(x['item_id'] for x in route['steps'] if x['kind']=='research')))
@@ -188,6 +188,32 @@ class OfficialRouteTests(unittest.TestCase):
             # Restore the original zero-funds completion setup.
             actual['ammunition']=[];actual['consumables']=[]
             result=service.calculate(st,DEFAULTS)
-            self.assertEqual(result['status'],'active',result)
-            self.assertEqual(result['steps'][0]['kind'],'review_setup')
-            self.assertFalse(result['checklist'])
+            self.assertEqual(result['status'],'completed',result)
+            self.assertFalse(result['steps'])
+            self.assertTrue(result['checklist'])
+            self.assertTrue(any('statistics' in x for x in result['checklist']))
+            # Actual measured destination loadout is now consumed by the
+            # route, not merely shown in Tank Setup. Funding and mounting
+            # are simulated connector evidence, no game transactions.
+            from src.core.statistics_cache import StatisticsCache
+            stats=StatisticsCache(d)
+            eq=dict(items=["additionalInvisibilityDevice","coatedOptics","commandersView"],usage_pct=76.79,battles=383971,adjusted_wr_pp=.09)
+            stats.demand(58961,"loadouts",lambda *_:dict(tank_id=58961,region="EU",tables={"Equipment (In-game)":{"rows":[eq]}},crew=[],gaps=[]))
+            empirical_service=ProgressionService(cache,SetupService(cache,stats))
+            st["sections"]["resources"]["data"].update(credits=100000000,bonds=100000)
+            st["sections"]["sync_quality"]["data"]["resource_fields"]=list(st["sections"]["resources"]["data"])
+            actual["ammunition"]=[{"id":i["id"],"count":i["count"]} for i in supplies if i["category"]=="ammunition"]
+            actual["consumables"]=[{"id":i["id"]} for i in supplies if i["category"]=="consumables"]
+            config=empirical_service.setup.calculate(58961,"Available",DEFAULTS,st,route_preparation=True,allowed_signature=mounted_signature(actual))
+            gear=[i for i in config["items"] if i["category"]=="equipment"]
+            self.assertEqual(len(gear),3)
+            with_gear=empirical_service.calculate(st,DEFAULTS)
+            self.assertEqual(with_gear["status"],"active")
+            self.assertEqual({x["item_id"] for x in with_gear["steps"] if x["kind"]=="mount" and x["category"]=="equipment"},{i["id"] for i in gear})
+            # Replayed mounting removes those steps and permits completion.
+            actual["equipment"]=[None]*3
+            for i in gear:actual["equipment"][i["slot"]]={"id":i["id"]}
+            done=empirical_service.calculate(st,DEFAULTS)
+            self.assertEqual(done["status"],"completed",done)
+            self.assertFalse(any(x["kind"]=="mount" for x in done["steps"]))
+

@@ -143,7 +143,12 @@ class ActualSetupTests(unittest.TestCase):
             tables={"Equipment (In-game)":{"rows":[row(eq,eq,76.79,.09,383971)]},
                     "Field Mods (In-game)":{"rows":[row(fields,fk,11.84,.24,59211)]},
                     "Consumables (In-game)":{"rows":[row(con,ck,28.04,.32,140177)]}}
-            stats.demand(58961,"loadouts",lambda *_:dict(tank_id=58961,region="EU",tables=tables,crew=[],gaps=[]))
+            def perk(mid,name,pct):return dict(id=mid,name=name,usage_pct=pct)
+            observed_crew=[dict(seat="Commander",roles=["commander","radioman","gunner"],perks=[
+                perk("brotherhood","Brothers in Arms",97.9),perk("camouflage","Concealment",97.6),perk("commander_eagleEye","Recon",95.1),perk("repair","Repairs",79.1)]),
+                dict(seat="Driver",roles=["driver","loader"],perks=[
+                perk("brotherhood","Brothers in Arms",97.8),perk("camouflage","Concealment",97.6),perk("repair","Repairs",75.1),perk("driver_badRoadsKing","Off-Road Driving",68.9)])]
+            stats.demand(58961,"loadouts",lambda *_:dict(tank_id=58961,region="EU",tables=tables,crew=observed_crew,gaps=[]))
             empirical=SetupService(cache,stats).calculate(58961,"Best",DEFAULTS)
             self.assertEqual(len([i for i in empirical["items"] if i["category"]=="equipment"]),3)
             self.assertEqual({i["internal"] for i in empirical["items"] if i["category"]=="consumables"},set(ck))
@@ -192,7 +197,20 @@ class ActualSetupTests(unittest.TestCase):
             projected,_=project({"view":400.,"traverse":40.},effects)
             self.assertAlmostEqual(projected["view"],408.,places=4)
             self.assertAlmostEqual(projected["traverse"],42.,places=4)
-            # Selected skills remain observed; no new perk or book purchases until 04A.
+            # With exact public destination evidence, existing native choices
+            # survive, and only one next available untrained choice is actionable.
+            state["progression"]={"target":{"tank_id":58961},"route":[]}
+            empirical_service=SetupService(cache,stats)
+            ranked=empirical_service.crew.plan(58961,state,DEFAULTS,target=58961,progression=True)
+            self.assertEqual([(x["crew_id"],x["perk"]) for x in ranked["advice"] if x["kind"]=="perk"],[(101,"brotherhood"),(102,"brotherhood")])
+            self.assertEqual(ranked["members"][0]["perks"][0]["selected"][0]["id"],"commander_eagleEye")
+            self.assertEqual(ranked["statistics_status"],"fresh")
+            self.assertTrue(any(b["id"]==1310 and set(b["crew_ids"])=={101,102} for b in ranked["books"]))
+            self.assertTrue(all(b["id"]!=286 for b in ranked["books"]))
+            roster["101"]["skills"].append({"name":"brotherhood","level":100})
+            updated=empirical_service.crew.plan(58961,state,DEFAULTS,target=58961,progression=True)
+            self.assertEqual(next(x["perk"] for x in updated["advice"] if x["kind"]=="perk" and x["crew_id"]==101),"camouflage")
+            # Missing data retains trained selections without inventing recommendations.
             self.assertEqual(plan["members"][0]["perks"][0]["recommendation_status"],"awaiting_destination_statistics")
             # Priority disappearance supersedes older roster; no cross-account reuse.
             state["sections"]["priority_crew"]["data"]={"members":{"101":None},"roster_ids":[102]}
@@ -214,6 +232,14 @@ class ActualSetupTests(unittest.TestCase):
             self.assertTrue(all(r["retrain"] for r in transfer["members"]))
             self.assertEqual(transfer["books"],[])
             self.assertTrue(all(203 not in b["crew_ids"] for b in transfer["books"]))
+            ranked_transfer=empirical_service.crew.plan(src,state,DEFAULTS,target=58961,progression=True)
+            self.assertEqual(ranked_transfer["binding"],{"0":201,"1":202})
+            self.assertEqual({x["crew_id"] for x in ranked_transfer["advice"] if x["kind"]=="perk"},{201,202})
+            self.assertTrue(all(203 not in b["crew_ids"] for b in ranked_transfer["books"]))
+            self.assertTrue(any(b["id"]==15390 for b in ranked_transfer["books"]))
+            self.assertFalse(any(b["id"]==1310 for b in ranked_transfer["books"]))
+            no_move=empirical_service.crew.plan(src,state,{**DEFAULTS,"crew_movement":False},target=58961,progression=True)
+            self.assertFalse(any(x["kind"]=="perk" for x in no_move["advice"]))
             self.assertTrue(all(x["gold"]==0 for r in transfer["members"] for x in r["training_options"]))
             disabled=service.crew.plan(src,state,{**DEFAULTS,"crew_movement":False},target=58961,progression=True)
             self.assertEqual(disabled["binding"],{})

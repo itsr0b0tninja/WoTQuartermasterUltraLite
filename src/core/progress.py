@@ -3,8 +3,9 @@
 The research route remains the sole objective authority. Advice never purchases,
 advances or replaces it and never spends resources reserved for that objective.
 """
+import sqlite3
 from .affordability import count, evaluate, installed_quantities, spending_limits
-from .progression import RouteEvidence, mounted_signature
+from .progression import RouteEvidence, mounted_signature,effective_policy
 from .crew import merged_members, perk_slots
 
 def number(n):
@@ -125,6 +126,22 @@ class ProgressAdvice:
         supplies,buffer=self.route.supplies(tid,sig,e,settings)
         if buffer is None or not supplies:return result
         result["status"]="live"
+        policy=effective_policy(settings,vehicle.get("tier",1),tid==target.get("tank_id"))
+        # Source evidence is cache-only during account refresh; the route
+        # demand coordinator owns network access. Exact mounted configuration
+        # plus protected immediate-objective spend constrain recommendations.
+        setup=None
+        if policy!="Minimal" and hasattr(self.route,"setup"):
+            try:
+                setup=self.route.setup.calculate(tid,"Available",settings,state,allowed_signature=sig,
+                    minimum_buffer=buffer,precious=tid==target.get("tank_id"),policy=policy)
+            except (ValueError,KeyError,TypeError,OSError,sqlite3.Error):
+                result["evidence_status"]="evidence_unavailable"
+        if setup:
+            result["evidence_status"]=setup.get("recommendation_status","evidence_unavailable")
+            if setup.get("priced",{}).get("affordable") is True:
+                supplies=[i for i in setup["items"] if i["category"] in ("ammunition","consumables","equipment")]
+                buffer=setup["buffer"]
         members=merged_members(e)
         slots=actual.get("crew_slots")
         if not isinstance(slots,list) or any(
@@ -143,11 +160,12 @@ class ProgressAdvice:
         # Price the complete supply delta jointly, not each line in isolation.
         # Reserve the immediate objective, unless the same purchase is already
         # that objective; route advice below labels that rather than double-spends.
-        priced=evaluate(supplies,e,settings,limits,installed=held,precious=False)
+        priced=setup["priced"] if setup and setup.get("priced",{}).get("affordable") is True else evaluate(supplies,e,settings,limits,installed=held,precious=False)
         route_keys={(r.get("category"),r.get("item_id")) for r in rows
                     if r.get("tank_id")==tid and not r.get("forecast") and r.get("kind") in ("load","mount","buy_supply")}
         for i in missing:
             cat=i["category"];mid=i["id"];have=held.get(cat,{}).get(mid,0)
+            if cat=="equipment" and (cat,mid) not in route_keys and (not setup or setup.get("priced",{}).get("affordable") is not True):continue
             if (cat,mid) in route_keys:
                 note="included in research path"
             elif priced["affordable"] is True:
@@ -156,7 +174,7 @@ class ProgressAdvice:
                 note="not currently affordable within protected funds"
             else:note="verify stock, cost or reserve before spending"
             add({"key":f"supply:{tid}:{cat}:{mid}","kind":cat,"tank_id":tid,"item_id":mid,
-                 "text":f"{i['name']}: {have}/{i['count']} loaded — {note}."})
+                 "text":f"{i['name']}: {have}/{i['count']} "+("mounted" if cat=="equipment" else "loaded")+f" — {note}."})
         # A role-improving purchase may become newly actionable when the wallet
         # or depot changes. The route solver has already applied policy, exact
         # mounted fitting and joint basket limits. Only the verified immediate
@@ -167,4 +185,5 @@ class ProgressAdvice:
                  "text":"Affordable role improvement (current objective): "+brief_step(first)})
             if type(mid) is int:result["item_ids"].append(mid)
         result["item_ids"]=list(dict.fromkeys(result["item_ids"]))
+        if result.get("evidence_status")=="evidence_unavailable":result["status"]="partial"
         return result

@@ -3,7 +3,7 @@ crew.py; authoritative native choices and seat layouts come from QMPACK.
 No game actions, no inferred prices, no crew identity across accounts.
 """
 from collections import defaultdict
-import base64, json, re
+import base64, json, re, sqlite3
 from .module_facts import obj,seq,number
 from .compatibility import records,observed,NATIONS
 from .configuration_rules import children,nodes,numeric
@@ -157,6 +157,19 @@ class CrewReference:
         value=True if True in values else False if values and None not in values else None
         self.cache.store_derived('crew_magazine',tank,{'value':value},gen)
         return value
+    def mounted_magazine(self,tank,row):
+        gun=obj(obj(obj(row).get("modules")).get("gun")).get("id")
+        if type(gun) is not int:return None
+        docs=self.cache.native("vehicle_context",tank)
+        if len(docs)!=1:return None
+        values=[]
+        for group in docs[0].get("turret_groups") or []:
+            for turret in group:
+                for g in turret.get("guns") or []:
+                    if observed(g.get("compactDescr"))!=gun:continue
+                    clip=observed(g.get("clip"))
+                    if isinstance(clip,list) and clip and type(clip[0]) is int:values.append(clip[0]>1)
+        return values[0] if values and all(x==values[0] for x in values) else None
     def eligible_perks(self,role_key,bonus=False,magazine=None):
         """Unranked native choices for later evidence-based training."""
         return sorted((p for p in self.catalogue()['perks'].values() if role_key in p['roles'] and (not bonus or p['kind']!='common') and not (p['id']=='loader_magMastery' and magazine is not True)),key=lambda p:p['id'])
@@ -193,20 +206,83 @@ def trained_rows(member,role_key,bonus=False):
     rows=obj(member.get('bonus_skills')).get(role_key) if bonus else member.get('skills')
     return rows if isinstance(rows,list) else []
 
-def perk_plan(ref,seat,member=None,active_seat=None,magazine=None):
-    """Show actual trained choices and slot evidence; defer new perk advice."""
+def seat_statistics(layout,rows):
+    """Match source role icons to native primary and secondary qualifications.
+    Repeated indistinguishable seats require an unambiguous ordered full roster
+    or identical per-seat evidence; never pool their percentages."""
+    def key(s):return (s['role'],frozenset(s['secondary']))
+    def source_key(s):
+        roles=s.get('roles',[])
+        if not roles or roles[0] not in ROLES or any(r not in ROLES for r in roles):return None
+        return roles[0],frozenset(roles[1:])
+    keys=[key(s) for s in layout];source=[source_key(r) for r in rows]
+    if keys==source:return {s['slot']:r for s,r in zip(layout,rows)}
+    result={}
+    for seat in layout:
+        k=key(seat);matches=[r for r in rows if source_key(r)==k]
+        if len(matches)==1 and keys.count(k)==1:result[seat['slot']]=matches[0]
+        elif matches and len(matches)==keys.count(k) and all(r.get('perks')==matches[0].get('perks') for r in matches):
+            result[seat['slot']]=matches[0]
+    return result
+
+def perk_plan(ref,seat,member=None,active_seat=None,magazine=None,statistics=None,active_magazine=None):
+    """Popularity is a training priority, not a measured training sequence.
+    Existing perks, partially trained perks and native slot eligibility win."""
     out=[]
+    measured=defaultdict(list)
+    for p in (statistics or {}).get('perks',[]):
+        if p.get('id') in ref.catalogue()['perks'] and number(p.get('usage_pct')) is not None:measured[p['id']].append(p['usage_pct'])
     for r,bonus in [(seat['role'],False)]+[(r,True) for r in seat['secondary']]:
         current=trained_rows(member,r,bonus)
         slots=[s for s in perk_slots(member) if s['role']==role(r) and s['kind']==('Bonus' if bonus else 'Primary')] if member and (not bonus or active_seat and r in active_seat['secondary']) else []
         existing=[{'id':s['name'],'name':ref.catalogue()['perks'].get(s['name'],{}).get('name',s['name']),
                    'status':'Trained' if s.get('level')==100 else 'Training' if level(s.get('level')) is not None else 'Unknown','level':level(s.get('level'))} for s in current if isinstance(s,dict) and s.get('name')]
-        out.append({'role':r,'bonus':bonus,'selected':existing,'recommended':[],'alternatives':[],
-                    'slots':slots,'recommendation_status':'awaiting_destination_statistics'})
+        eligible=ref.eligible_perks(r,bonus,magazine)
+        matched=[p for p in eligible if len(measured.get(p['id'],[]))==1]
+        ranked=[{**p,'usage_pct':measured[p['id']][0]} for p in matched if p['id'] not in {x['id'] for x in existing}]
+        ranked.sort(key=lambda p:(-p['usage_pct'],p['id']))
+        empty=[s for s in slots if not s['key'] and s['status'] not in ('Unknown','Unavailable','Slots unknown','Further slots unknown')]
+        # Unknown native capacity remains an explicitly labelled future priority,
+        # not an assumed number of unlocked slots.
+        planned=[];alternatives=[]
+        for j,p in enumerate(ranked):
+            status='Future priority'
+            if j<len(empty):
+                s=empty[j];status=s['status']
+                if status=='Available to select' and (j>0 or not active_seat or member.get('roleLevel')!=100 or any(x['status']!='Trained' for x in existing) or p['id']=='loader_magMastery' and active_magazine is not True):
+                    status='Next after training / eligibility'
+            elif empty or member and slots and not any(s['status'] in ('Further slots unknown','Slots unknown','Unavailable','Unknown') for s in slots):
+                alternatives.append({'id':p['id'],'name':p['name'],'usage_pct':p['usage_pct'],'status':'Alternative','level':None});continue
+            planned.append({'id':p['id'],'name':p['name'],'usage_pct':p['usage_pct'],'status':status,'level':empty[j]['level'] if j<len(empty) else None})
+        out.append({'role':r,'bonus':bonus,'selected':existing,'recommended':planned,'alternatives':alternatives,
+                    'slots':slots,'recommendation_status':'popularity_order' if matched else 'awaiting_destination_statistics'})
     return out
 
+def coordinate_common(rows,ref):
+    """When a measured common perk is already trained on another designated
+    member, coordinate its completion without overriding a trained selection.
+    Otherwise the measured per-seat order remains authoritative."""
+    if len(rows)<2:return
+    common={p['id'] for p in ref.catalogue()['perks'].values() if p['kind']=='common'}
+    groups=[r['perks'][0] for r in rows if r['perks']]
+    for group in groups:
+        ranked=group['recommended']
+        if not ranked:continue
+        shared=[p for p in ranked if p['id'] in common and all(any(q['id']==p['id'] for q in g['selected']+g['recommended']+g['alternatives']) for g in groups) and any(any(q['id']==p['id'] and q['status']=='Trained' for q in g['selected']) for g in groups if g is not group)]
+        if not shared:continue
+        chosen=shared[0];j=ranked.index(chosen)
+        if j:
+            # Move the priority, not a slot's observed status or XP.
+            statuses=[(p['status'],p['level']) for p in ranked]
+            ranked.insert(0,ranked.pop(j))
+            for p,(status,level_) in zip(ranked,statuses):p.update(status=status,level=level_)
+            ranked[0]['coordinated']=True
+
 class CrewService:
-    def __init__(self,cache):self.cache=cache;self.ref=CrewReference(cache)
+    def __init__(self,cache,statistics=None):self.cache=cache;self.ref=CrewReference(cache);self.statistics=statistics
+    def evidence(self,tank):
+        try:return self.statistics.get(tank,"loadouts") if self.statistics else None
+        except (ValueError,OSError,sqlite3.Error):return None
     def plan(self,tank,state=None,settings=None,*,target=None,designated=None,progression=False):
         """For target planning tank is the explicit route source (not an unrelated
         selected garage tank). Assignment is one-to-one by verified primary role.
@@ -218,10 +294,16 @@ class CrewService:
         if not layout:return {'status':'layout_unavailable','members':[],'watch_ids':[],'books':[],'advice':[]}
         official=resolve(destination);nation=NATIONS.index(destination['nation']) if destination['nation'] in NATIONS else None
         members=merged_members(e);dest_mount=assigned(e,destination['id'],layout,members)
-        transfer=bool(settings.get('crew_movement',True) and source['tier']>=6 and destination['tier']>=6 and source['nation']==destination['nation'])
+        transfer=bool(settings.get('crew_movement',True) and source['tier']>=6 and destination['tier']>=6 and source['nation']==destination['nation'] and obj(e.vehicle(tank)).get('inventory_id'))
         source_mount=assigned(e,tank,source_layout,members) if transfer and source_layout and tank!=destination['id'] else {}
         roster_known=(e.section('crew') is not None and (e.quality.get('sections') or {}).get('crew',{}).get('status')=='ok')
         used=set();rows=[];advice=[];watch=[];binding={};dest_id=destination['id'];magazine=self.ref.magazine(dest_id)
+        evidence=self.evidence(dest_id)
+        seats=seat_statistics(layout,(evidence.data or {}).get('crew',[])) if evidence else {}
+        # Target planning begins only once a compatible VI+ source is reached.
+        if progression and tank!=dest_id and not transfer:seats={}
+        active_magazine=self.ref.mounted_magazine(tank,e.vehicle(tank))
+        dest_active_magazine=self.ref.mounted_magazine(dest_id,e.vehicle(dest_id))
         for seat in layout:
             idx=seat['slot'];primary=seat['role'];m=None;origin='unverified';active=None
             candidates=[]
@@ -249,23 +331,28 @@ class CrewService:
             # Native qualification is vehicle-specific; never assume transfer free or
             # a role change. A wrong qualification requires a verified live quote.
             retrain=bool(m and type(m.get('native_vehicle_id')) is int and m['native_vehicle_id']!=dest_id)
-            pp=perk_plan(self.ref,seat,m,active,magazine)
+            pp=perk_plan(self.ref,seat,m,active,magazine,seats.get(idx),dest_active_magazine if origin=="mounted" else active_magazine)
             row={'slot':idx,'role':primary,'secondary':seat['secondary'],'member_id':m['invID'] if m else None,
                  'name':m['fullUserName'] if m else None,'origin':origin,'retrain':retrain,'qualification':m.get('roleLevel') if m else None,
                  'next_skill_xp':m.get('next_skill_xp_cost') if m else None,'native_vehicle_id':m.get('native_vehicle_id') if m else None,'perks':pp}
             row['training_options']=training_options(self.ref.catalogue(),e,settings,retrain=bool(retrain),recruit=origin=='recruit')
             rows.append(row)
             if m:
-                for group in pp:
-                    for perk in group['recommended']:
-                        if perk['status']=='Available to select':advice.append({'kind':'perk','crew_id':m['invID'],'name':m['fullUserName'],'perk':perk['id'],'role':group['role'],'text':m['fullUserName']+' — select '+perk['name']})
                 if origin in ('transfer','target-bound','barracks'):advice.append({'kind':'crew_move','crew_id':m['invID'],'text':m['fullUserName']+' — '+('retrain then ' if retrain else '')+'assign to '+destination['name'],'cost':None})
                 elif retrain:advice.append({'kind':'retrain','crew_id':m['invID'],'text':m['fullUserName']+' — verify retraining for '+destination['name'],'cost':None})
             elif origin=='recruit':advice.append({'kind':'recruit','role':primary,'text':'Recruit '+role(primary)+' for '+destination['name']+' (verify recruitment quote)','cost':None})
+        coordinate_common(rows,self.ref)
+        for r in rows:
+            if not r['member_id']:continue
+            for group in r['perks']:
+                perk=next((p for p in group['recommended'] if p['status']=='Available to select'),None)
+                if perk:
+                    advice.append({'kind':'perk','crew_id':r['member_id'],'name':r['name'],'perk':perk['id'],'role':group['role'],'text':r['name']+' — select '+perk['name']+' (destination '+destination['name']+')'})
         # Group books may only benefit a complete, qualified, named target-bound
         # crew together. Personal books may be used on a designated individual.
         resources=e.section('other_resources') or {};stock=resources.get('crew_books');book_rows=[]
-        if isinstance(stock,dict) and precious_allowed('crew_books',standalone=not progression,target_crew=progression):
+        active_target=obj(obj((state or {}).get('progression')).get('target')).get('tank_id')
+        if isinstance(stock,dict) and active_target==dest_id and (tank==dest_id or transfer) and precious_allowed('crew_books',target_crew=True):
             all_qualified=bool(rows and len(used)==len(rows) and all(r['origin']=='mounted' and members[str(r['member_id'])].get('native_vehicle_id')==dest_id and r['qualification']==100 for r in rows))
             if progression and source_mount and set(x['invID'] for x in source_mount.values())==used and all(x.get('roleLevel')==100 and x.get('native_vehicle_id')==tank for x in source_mount.values()):
                 all_qualified=bool(source_layout and len(source_mount)==len(source_layout)==len(rows))
@@ -279,7 +366,7 @@ class CrewService:
                 elif all_qualified and any(g['recommended'] for r in rows for g in r['perks']):
                     book_rows.append({**b,'stock':n,'crew_ids':[r['member_id'] for r in rows],'names':[r['name'] for r in rows],'status':'eligible candidate'})
         return {'status':'live' if e.live else 'cached_or_ideal','tank_id':dest_id,'tank_name':destination['name'],'official_role':official.role or official.vehicle_class,'members':rows,'watch_ids':watch,'binding':binding,'books':book_rows,'advice':advice,'watch_roster':any(r['origin'] in ('recruit','unverified','barracks','designation_unverified') for r in rows),
-                'notes':['Crew movement restricted to tier VI+ and matching nation/primary qualification.','Training prices use native/live captured tables; options are advisory, qualification effects require in-game confirmation.','Book options share depot stock; alternatives are not simultaneous spending instructions.']}
+                'statistics_status':evidence.status if evidence else 'missing','statistics_at':evidence.retrieved_at if evidence else None,'notes':['Crew movement restricted to tier VI+ and matching nation/primary qualification.','Training prices use native/live captured tables; options are advisory, qualification effects require in-game confirmation.','Book options share depot stock; alternatives are not simultaneous spending instructions.']}
 
 def perk_effects(p,avg):
     """Translate captured unconditional perk coefficients at average level."""

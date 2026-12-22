@@ -17,6 +17,7 @@ from ..core.statistics_cache import StatisticsCache
 from ..core.tomato_browser import PublicBrowser
 from ..core.tomato_dom import EvidenceUnavailable
 from ..core.configuration import SetupService
+from ..core.configuration_demand import ConfigurationDemand,evidence_identity
 from ..core.progression import ProgressionService,RouteEvidence,write_checklist
 from ..core.progress import ProgressAdvice, current_tank, latest_objective, objective_text, brief_step
 from ..core.affordability import AccountEvidence
@@ -49,6 +50,7 @@ class Window(QMainWindow):
         self.setup_future = None
         self.setup_fetching = False
         self.setup_close_pending = False
+        self.configuration_demand=ConfigurationDemand();self.progress_fetching=False;self.progress_fetch_queued=False
         self.setup_epoch = 0
         self.setup_watch = []
         self.setup_crew_watch=[];self.progress_crew_watch=[];self.crew_roster_watch=False;self.setup_roster_watch=False
@@ -268,9 +270,78 @@ class Window(QMainWindow):
         if progression:self.render_advice(self.accounts.view())
         self.refresh_setup_evidence(state)
         state=self.accounts.view()
+        self.request_progress_evidence(state)
         self.request_route(state)
         self.request_advice(state)
         self.refresh_connector_priority()
+
+    def progress_demand_context(self,state):
+        if not state or not state.get("progression") or not self.setup_service or not getattr(self.setup_service,"statistics",None):return None,[]
+        p=state["progression"];t=p["target"]
+        if t.get("status")=="completed":return None,[]
+        e=RouteEvidence(state,self.reference_cache.reference.active["game_version"])
+        current=current_tank(state,e)
+        v=next((v for v in self.reference_vehicles if v["id"]==current),None)
+        tanks=[t.get("tank_id")]
+        if v and v.get("tier",0)>=6:tanks.append(current)
+        context=(self.route_epoch,state["account_key"],t.get("tank_id"),self.reference_cache.identity())
+        return context,tanks
+
+    def request_progress_evidence(self,state):
+        if self.progress_fetching or self.progress_fetch_queued or self.setup_fetching or self.rank_search is not None:return
+        try:context,tanks=self.progress_demand_context(state)
+        except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):return
+        if context is None or not self.configuration_demand.pending(context,tanks):return
+        self.progress_fetch_queued=True
+        QTimer.singleShot(0,self.fetch_progress_evidence)
+
+    def fetch_progress_evidence(self):
+        self.progress_fetch_queued=False
+        if self.setup_fetching or self.rank_search is not None or self.setup_close_pending:return
+        state=self.accounts.view() if self.accounts else None
+        try:context,tanks=self.progress_demand_context(state)
+        except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):return
+        if context is None:return
+        tasks=self.configuration_demand.pending(context,tanks)
+        if not tasks:return
+        service=self.setup_service;stats=service.statistics;browser=None
+        self.progress_fetching=True;self.setup_fetching=True
+        self.update_setup_controls();self.update_calculator_controls()
+        def cancelled():
+            if self.setup_close_pending or self.setup_service is not service:return True
+            try:return self.progress_demand_context(self.accounts.view())[0]!=context
+            except (ValueError,OSError,sqlite3.Error,KeyError,TypeError):return True
+        try:
+            for tid,kind in tasks:
+                if cancelled():break
+                v=next((v for v in self.reference_vehicles if v["id"]==tid),None)
+                self.configuration_demand.mark(context,tid,kind)
+                if not v:continue
+                def read(tid,tab):
+                    nonlocal browser
+                    if browser is None:
+                        try:browser=PublicBrowser()
+                        except (ImportError,RuntimeError) as err:raise EvidenceUnavailable("Browser transport unavailable") from err
+                    return browser.read(tid,slug(v),tab,cancelled=cancelled)
+                evidence=stats.demand(tid,kind,read)
+                if evidence.error and any(x in evidence.error.lower() for x in ("denied","policy","transport","cancelled")):
+                    # A transport-wide error is not a reason to retry on
+                    # every heartbeat. New target/current tank can demand later.
+                    for t,k in tasks:self.configuration_demand.mark(context,t,k)
+                    break
+        except (ValueError,OSError,sqlite3.Error):
+            self.logger.warning("PROGRESSION_EVIDENCE_UNAVAILABLE",exc_info=True)
+            for t,k in tasks:self.configuration_demand.mark(context,t,k)
+        finally:
+            if browser is not None:browser.close()
+            self.progress_fetching=False;self.setup_fetching=False
+            self.update_setup_controls();self.update_calculator_controls()
+        if self.setup_close_pending:QTimer.singleShot(0,self.close);return
+        if not cancelled():
+            self.progress_crew_token=None;self.route_token=None;self.advice_token=None
+            self.render_account()
+        else:
+            self.request_progress_evidence(self.accounts.view())
 
     def route_identity(self,state):
         if not state or not state.get("progression") or not self.route_service:return None
@@ -280,7 +351,8 @@ class Window(QMainWindow):
         domains=("research","ownership","combat_xp","configuration","priority_configuration","depot","priority_prices","crew","priority_crew","barracks","other_resources")
         quality=e.quality.get("sections") or {}
         return (self.route_epoch,self.reference_cache.identity(),state["account_key"],{k:v for k,v in t.items() if k not in ("status","route_meta")},dict(self.settings.values),e.live,e.resources(),
-                tuple((e.section(k),(quality.get(k) or {}).get("status")) for k in domains))
+                tuple((e.section(k),(quality.get(k) or {}).get("status")) for k in domains),
+                evidence_identity(self.setup_service,[t.get("tank_id"),current_tank(state,RouteEvidence(state,self.reference_cache.reference.active["game_version"]))]))
 
     def request_route(self,state):
         try:token=self.route_identity(state)
@@ -302,6 +374,8 @@ class Window(QMainWindow):
             if self.route_identity(state)!=token or state["progression"]["target"]!=old["progression"]["target"] or state["progression"]["route"]!=old["progression"]["route"]:
                 self.route_token=None;self.request_route(state);return
             e=RouteEvidence(state,self.reference_cache.reference.active["game_version"])
+            if result["status"]=="completed" and (self.progress_fetching or self.progress_fetch_queued):
+                self.route_token=None;return
             if result["status"]=="completed" and not e.live:
                 # Cached data can preview a route but cannot establish a newly
                 # completed target; actual completion requires fresh evidence.
@@ -405,7 +479,8 @@ class Window(QMainWindow):
         if identity is None or identity!=self.advice_token or self.advice_future is not None or not self.advice_result:
             self.show_rechecking_advice();return
         result=self.advice_result;lines=[a["text"] for a in result["recommendations"]]
-        if result["status"]!="live":lines.append("Configuration or current route evidence unavailable; waiting for sync.")
+        if result.get("evidence_status")=="evidence_unavailable":lines.append("Optional setup statistics unavailable; necessary preparation retained.")
+        elif result["status"]!="live":lines.append("Configuration or current route evidence unavailable; waiting for sync.")
         self.recommendations.setText("\n".join(lines) or "No changes required.")
 
     def render_route(self,state):
@@ -458,6 +533,7 @@ class Window(QMainWindow):
             try:stats=StatisticsCache(self.settings.root)
             except (OSError,sqlite3.Error):self.logger.warning("SETUP_STATISTICS_CACHE_UNAVAILABLE",exc_info=True)
         self.setup_service = SetupService(cache,stats) if cache is not None and hasattr(cache,"identity") else None
+        self.configuration_demand.reset()
         self.route_service=ProgressionService(cache,self.setup_service) if self.setup_service else None
         self.route_token=None;self.route_epoch+=1
         self.advice_service=ProgressAdvice(self.route_service) if self.route_service else None
@@ -726,6 +802,7 @@ class Window(QMainWindow):
             self.rank_timer.start();return
         self.rank_search=None
         self.update_setup_controls()
+        if self.accounts:self.request_progress_evidence(self.accounts.view())
         if self.rank_browser is not None:
             self.rank_browser.close();self.rank_browser=None
         self.rank_progress.hide()
@@ -838,7 +915,7 @@ class Window(QMainWindow):
     @staticmethod
     def crew_lines(plan,show_books=False):
         if not plan or not plan.get("members"):return ["Crew: documented seat layout unavailable"] if plan else []
-        lines=["Crew — "+plan["tank_name"]+" / "+plan["official_role"]+(" (live)" if plan.get("status")=="live" else " (cached or reference preview)"), "Perk recommendations await destination-tank statistics."]
+        lines=["Crew — "+plan["tank_name"]+" / "+plan["official_role"]+(" (live)" if plan.get("status")=="live" else " (cached or reference preview)"), "Crew perk evidence: "+plan.get("statistics_status","missing")+" — popularity is a training priority, not measured training order."]
         for member in plan["members"]:
             name=member["name"] or ("Recruit" if member["origin"]=="recruit" else "Unassigned / unverified")
             lines.append(f"Seat {member['slot']+1}: {member['role']} — {name} ({member['origin']})"+(" | retraining required" if member["retrain"] else ""))
@@ -846,7 +923,7 @@ class Window(QMainWindow):
                 lines.append(f"  Training option: {q['credits']:,} credits + {q['gold']:,} gold ({q['quality']}; check qualification/affordability)")
             for group in member["perks"]:
                 rows=group["selected"]+group["recommended"]
-                lines.append("  "+group["role"]+(" (bonus)" if group["bonus"] else "")+": "+", ".join(p["name"]+" ["+p["status"]+(" "+str(p["level"])+"%" if p["level"] is not None else "")+"]" for p in rows))
+                lines.append("  "+group["role"]+(" (bonus)" if group["bonus"] else "")+": "+", ".join(p["name"]+(" ("+str(p["usage_pct"])+"% usage)" if "usage_pct" in p else "")+" ["+p["status"]+(" "+str(p["level"])+"%" if p["level"] is not None else "")+"]" for p in rows))
                 if group["alternatives"]:lines.append("  Alternatives beyond observed slots: "+", ".join(p["name"] for p in group["alternatives"]))
         if show_books:
             for b in plan.get("books",[]):
@@ -867,12 +944,14 @@ class Window(QMainWindow):
         try:
             e=RouteEvidence(state,self.reference_cache.reference.active["game_version"])
             current=current_tank(state,e)
-            if e.owns(source) is not True and current is not None:source=current
-            token=(self.route_epoch,state["account_key"],tid,t.get("role_tag"),t.get("crew_binding"),source,self.settings.values["crew_movement"],e.live,e.vehicle(source),e.vehicle(tid),e.section("priority_crew"),e.section("crew"),e.section("barracks"),e.section("other_resources"))
+            current_ids={x.get("crew_id") for x in (e.vehicle(current) or {}).get("crew_slots",[]) if isinstance(x,dict)}
+            bound=set((t.get("crew_binding") or {}).values())
+            if current is not None and (e.owns(source) is not True or not bound or bound&current_ids):source=current
+            token=(self.route_epoch,state["account_key"],tid,t.get("role_tag"),t.get("crew_binding"),source,self.settings.values["crew_movement"],e.live,e.vehicle(source),e.vehicle(tid),e.section("priority_crew"),e.section("crew"),e.section("barracks"),e.section("other_resources"),evidence_identity(self.setup_service,[tid,current]))
             if token!=self.progress_crew_token:
                 plan=self.setup_service.crew.plan(source,state,self.settings.values,target=tid,designated=t.get("crew_binding"),progression=True)
                 self.progress_crew_token=token;self.progress_crew_plan=plan
-                if e.live and (route or (e.vehicle(tid) or {}).get("inventory_id")) and plan.get("binding") and plan["binding"]!=t.get("crew_binding"):
+                if e.live and (route or (e.vehicle(tid) or {}).get("inventory_id")) and (source==tid or self.settings.values["crew_movement"]) and plan.get("binding") and plan["binding"]!=t.get("crew_binding"):
                     self.accounts.save_crew_binding(state["account_key"],t,plan["binding"])
             plan=self.progress_crew_plan
             if not plan:return
@@ -950,6 +1029,7 @@ class Window(QMainWindow):
             self.setup_mode.currentText(),dict(self.settings.values),state)
         self.update_setup_controls()
         self.setup_timer.start()
+        if self.accounts:self.request_progress_evidence(self.accounts.view())
 
     def finish_setup(self):
         future=self.setup_future

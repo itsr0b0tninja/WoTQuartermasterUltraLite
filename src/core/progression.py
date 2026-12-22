@@ -4,7 +4,7 @@ definitions come from the verified shared pack via the compatibility cache.
 """
 from collections import defaultdict,Counter
 from pathlib import Path
-import os,tempfile
+import os,tempfile,sqlite3
 
 from .affordability import AccountEvidence,count,money,installed_quantities,loadout_buffer,spending_limits,evaluate,item_quote
 from .crew import training_budget
@@ -366,6 +366,25 @@ class ProgressionService:
                     else:route.append(step(graph.vehicles[t],'verify','Synchronise current crew seats',cost=None,buffer=basic(t)[1],source=source))
                     if len(route)==before and choose_modules(t,grind=True):
                         route.extend(self.preparation(graph.vehicles[t],basic(t)[0],basic(t)[1],e,ledger))
+                    # Optional empirical gear is considered only for the
+                    # presently battle-ready owned source. No speculative
+                    # spending or reuse of stock already allocated downstream.
+                    policy=effective_policy(settings,graph.vehicles[t]['tier'])
+                    if not route and policy!="Minimal" and mounted_signature(e.vehicle(t)):
+                        try:
+                            setup=self.setup.calculate(t,"Available",settings,state,route_preparation=True,
+                                allowed_signature=sig_for(t),minimum_buffer=basic(t)[1],precious=False,policy=policy)
+                        except (ValueError,KeyError,TypeError,OSError,sqlite3.Error):
+                            setup={"notes":["Optional setup unavailable; required research retained."]}
+                        priced=setup.get("priced") or {}
+                        if priced.get("affordable") is True:
+                            delta=self.basket_steps(graph.vehicles[t],priced,setup["buffer"],installed_quantities(e.vehicle(t)))
+                            for row in priced.get("rows",[]):
+                                if row.get("depot"):ledger.take(row,row["depot"])
+                                if row.get("upgrade"):ledger.take({"category":"equipment","id":row["upgrade"]["source"]},1)
+                            route.extend(delta)
+                            buffers[t]=([i for i in setup["items"] if i["category"] in ("ammunition","consumables")],setup["buffer"])
+                        notes.extend(setup["notes"])
                     if source!=t and any(r['kind']=='crew' and r.get('crew_source_tank_id')==source for r in route[before:]):
                         for r in route[before:]:r['crew_source_tank_id']=source
                 elif t in future_owned:
@@ -391,7 +410,7 @@ class ProgressionService:
         if any(x.get('target_vehicle') for x in route):notes.append('Vehicle research uses captured discounts and native creation quotes for the final target only; otherwise published base XP.')
         if not e.live:notes.append('Cached account observations: reconnect to confirm decisions.')
         if settings['free_xp_enabled'] and 'free_xp' not in e.resources():notes.append('Free XP balance unavailable; none allocated.')
-        notes.append("Optional equipment and crew progression integration awaits Section 04; no unverified optional purchases.")
+        notes.append("Optional setup advice uses cached compatible evidence; missing data never blocks required research.")
         return self.result(route,e,settings,limited,notes)
     def result(self,route,e,settings,limited=False,notes=None,checklist=None,status='active'):
         for s in route:
@@ -496,7 +515,10 @@ class ProgressionService:
         if not sig or buffer is None or not official_role or count(e.resources().get('credits')) is None or not all(isinstance(row.get(k),list) for k in ('equipment','consumables','ammunition','crew_slots')):
             return finish([step(dest,'verify','Verify mounted target configuration and loadout',cost=None,buffer=buffer)])
         isolated={**state,'progression':None}
-        result=self.setup.calculate(t,'Available',settings,isolated,route_preparation=True,allowed_signature=sig,minimum_buffer=buffer,partial_target=True)
+        try:
+            result=self.setup.calculate(t,'Available',settings,isolated,route_preparation=True,allowed_signature=sig,minimum_buffer=buffer,partial_target=True)
+        except (ValueError,KeyError,TypeError,OSError,sqlite3.Error):
+            result=self.setup.calculate(t,'Available',settings,isolated,route_preparation=True,allowed_signature=sig,minimum_buffer=buffer,partial_target=True,policy="Minimal")
         priced=result.get('priced') or {}
         if priced.get('affordable') is not True:
             return finish([step(dest,'verify','Confirm affordable target preparation from current inventory and prices',cost=None,buffer=buffer)])
@@ -506,11 +528,19 @@ class ProgressionService:
         if route or crew:return finish(route+crew)
         if not e.live or result.get('unverified_partial'):
             return finish([step(dest,'verify','Confirm live inventory, prices and target completion',cost=None,buffer=buffer)])
-        if result.get("recommendation_status")!="verified":
-            # No completion claim before the empirical setup criteria exist.
-            return finish([step(dest,'review_setup','Await verified target configuration recommendations',cost={},buffer=buffer,mandatory=False)],
-                          ["Mandatory affordable preparation verified; optional configuration and crew advice not yet implemented."])
-        ideal=self.setup.calculate(t,'Best',settings,None,route_preparation=True)
+        # Field improvements are optional, using incremental verified unlock
+        # state and the remaining resources after the basket and crew. Never
+        # force new XP grinding to complete a target.
+        fb=result.get("field_budget") or {}
+        if fb.get("status")=="known_state" and not deferred:
+            actions=[]
+            for f in fb.get("steps",[]):
+                xp=f.get("combat_xp",0)+f.get("free_xp",0)
+                actions.append(step(dest,"field",("Unlock " if f["kind"]=="unlock" else "Choose ")+f["name"]+f" ({xp:,} XP)",cost={"credits":f["credits"]} if f["credits"] else {},xp=xp,buffer=buffer,mandatory=False,field_id=f["id"],combat_xp=f["combat_xp"],free_xp=f["free_xp"]))
+            if actions:return finish(actions)
+        try:ideal=self.setup.calculate(t,'Best',settings,None,route_preparation=True)
+        except (ValueError,KeyError,TypeError,OSError,sqlite3.Error):
+            ideal={"items":[],"notes":["Optional setup unavailable; recheck source and reference evidence."],"recommendation_status":"evidence_unavailable"}
         checklist=[]
         # Priority: battle readiness, then role-specific equipment/modules,
         # then training and field modifications. No future grind is a gate.
@@ -518,13 +548,30 @@ class ProgressionService:
         for i in sorted(ideal['items'],key=lambda x:order.get(x['category'],9)):
             if i['category']!='vehicle' and held.get(i['category'],{}).get(i['id'],0)<i['count']:checklist.append('Improve '+i['category']+': '+i['name']+' ×'+str(i['count']))
         checklist+=deferred
-        for r in result.get('crew_plan',{}).get('members',[]):
+        crew_plan=self.setup.crew.plan(t,state,settings,target=t,designated=obj(obj(state.get('progression')).get('target')).get('crew_binding'),progression=True)
+        for r in crew_plan.get('members',[]):
             for g in r['perks']:
                 for p in g['recommended']:checklist.append((r['name'] or r['role'])+': train '+p['name'])
             if r.get('retrain') or not r.get('member_id'):checklist.append('Review crew assignment: '+r['role'])
+        for book in crew_plan.get('books',[]):
+            checklist.append('Optional target-crew book: '+book['name']+' for '+', '.join(book['names'])+' — shared stock, verify eligibility before use.')
+        if ideal.get("recommendation_status")=="evidence_unavailable":
+            checklist.append("Refresh destination Tomato.gg loadout and crew statistics; optional advice unavailable.")
+        if not ideal.get("equipment_evidence"):checklist.append("Review compatible equipment combination when measured evidence is available.")
+        if not ideal.get("field_evidence") or ideal["field_evidence"].get("unmapped_choices"):
+            checklist.append("Review unresolved field modifications against current native game data.")
+        if result.get("crew_plan",{}).get("statistics_status") in ("missing",None):
+            checklist.append("Review destination crew perk popularity when statistics become available.")
+        for note in ideal.get("notes",[]):
+            if "deferred" in note.lower():checklist.append(note)
         f=ideal.get('field_plan') or {}
         if f.get('status')=='reference_plan':
-            for s in f['steps']:checklist.append('Verify field unlock '+str(s['id'])+': '+(obj(s.get('choice')).get('name') or s.get('name') or 'field modification'))
+            from .configuration_rules import field_observation
+            observed_field=field_observation(f,row)
+            for s in f['steps']:
+                choice=obj(s.get('choice')).get('name')
+                if observed_field and s['id'] in observed_field[0] and (not choice or observed_field[1].get(str(s['id']))==choice):continue
+                checklist.append('Verify field unlock '+str(s['id'])+': '+(choice or s.get('name') or 'field modification'))
         notes=['Target owned and current affordable evidence-backed loadout prepared; remaining improvements listed separately.']
         return finish([],notes,list(dict.fromkeys(checklist)),status='completed')
 

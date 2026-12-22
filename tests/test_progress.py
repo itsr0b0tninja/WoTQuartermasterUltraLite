@@ -75,6 +75,27 @@ class ProgressTests(unittest.TestCase):
         self.assertTrue(any(a["kind"]=="upgrade" for a in r["recommendations"]))
         self.first["forecast"]=True
         self.assertFalse(any(a["kind"]=="upgrade" for a in self.service.calculate(self.s,DEFAULTS)["recommendations"]))
+    def test_cached_equipment_delta_and_minimal_policy(self):
+        self.service.route.cache.get=lambda *a:{"name":"Current","tier":6}
+        gear={"id":900,"name":"Observed Optics","count":1,"category":"equipment","base":{"credits":100},"shop":True}
+        ammo={"id":115,"name":"Shell","count":10,"category":"ammunition","base":{"credits":10},"shop":True}
+        calls=[]
+        def setup(tank,mode,settings,state,**kw):
+            calls.append(kw)
+            return {"items":[ammo,gear],"buffer":600,"priced":{"affordable":True,"quality":"estimate"},"recommendation_status":"evidence_available"}
+        self.service.route.setup=SimpleNamespace(calculate=setup)
+        r=self.service.calculate(self.s,DEFAULTS)
+        self.assertTrue(any(x["kind"]=="equipment" and x["item_id"]==900 for x in r["recommendations"]))
+        self.assertFalse(calls[0]["precious"]);self.assertEqual(calls[0]["allowed_signature"][-1],15)
+        self.row["equipment"]=[{"id":900}]
+        self.assertFalse(any(x["kind"]=="equipment" for x in self.service.calculate(self.s,DEFAULTS)["recommendations"]))
+        n=len(calls)
+        self.service.calculate(self.s,{**DEFAULTS,"spending":"Minimal"})
+        self.assertEqual(len(calls),n)
+        self.service.route.setup.calculate=lambda *a,**k: (_ for _ in ()).throw(ValueError("fixture failure"))
+        degraded=self.service.calculate(self.s,DEFAULTS)
+        self.assertEqual(degraded["status"],"partial")
+        self.assertTrue(any(x["kind"]=="ammunition" for x in degraded["recommendations"]))
     def test_watched_stock_latest_and_validation(self):
         add(self.s,"depot",{"SHELL":{"115":10}})
         add(self.s,"priority_prices",{"115":{"intCD":115,"inventoryCount":0}},2)
