@@ -432,3 +432,5 @@ TESTS: full native-package integration run 132/133, 263.965s, all native fixture
 
 
 06B second Windows workflow #51199329359: connector/live-source PASS again; 133/134 Windows source tests (228.991s): Calculator resize now passes, Settings overflow 25px at 680px. No EXE built. Fix Settings form to stack label/field rows and connector buttons to full-width rows, retaining all controls. Regression expands all Settings rules and checks key field minima. Local Windows-style visual 4/4 (0.992s), complete no-package suite 123/134 (11 native fixture skips, 3.322s), compileall PASS. New workflow runs visual regression first, before full official package suite. Await next build, then owner live-game acceptance; no release.
+
+06B third acceptance build queued: https://github.com/itsr0b0tninja/WoTQuartermasterUltraLite/actions/runs/51200433124 (source 00d43ef79935d53ed995987055e666f8ebe75524). Verify early Windows visuals, full Windows native suite, frozen smoke, artifact and then user's actual game. No publish.
