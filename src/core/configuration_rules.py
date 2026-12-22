@@ -369,7 +369,7 @@ class FieldTrees:
                         ch=children(pair.get(side));m=self.find(ch.get("name"),"modifications.xml")
                         q=self.price(ch.get("price"),tier)
                         if m is None or q is None:unknown.append(name+" "+side);continue
-                        es=kpis(m);choices.append({"name":ch["name"],"label":m.get("locName"),"effects":es,"cost":q})
+                        es=kpis(m);choices.append({"name":ch["name"],"label":m.get("locName"),"image":m.get("imgName") if isinstance(m.get("imgName"),str) else None,"effects":es,"cost":q})
                 row["choices"]=choices;row["choice"]=None
                 if row["choice"]:
                     row["effects"]=row["choice"]["effects"]

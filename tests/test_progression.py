@@ -142,8 +142,11 @@ class OfficialRouteTests(unittest.TestCase):
             # compatible module and equipment records. No redundant LHMTV purchase.
             for policy in ('Optimal','Full'):
                 route=service.calculate(s,{**DEFAULTS,'spending':policy})
-                self.assertFalse(any(x.get('forecast') for x in route['steps']))
-                self.assertTrue(any('Optional configuration advice awaits' in x for x in route['notes']))
+                forecasts=[x for x in route['steps'] if x.get('forecast')]
+                self.assertTrue(forecasts)
+                self.assertTrue(all(x['tank_id']==58705 and x['kind'] in ('purchase_module','mount_module') and not x['mandatory'] for x in forecasts))
+                self.assertEqual({x['item_id'] for x in forecasts},{35922,22357})
+                self.assertTrue(any('Optional equipment and crew' in x for x in route['notes']))
                 self.assertFalse(any(x['tank_id']==59473 and x['kind'] in ('purchase_module','mount_module') for x in route['steps']))
                 self.assertFalse(any(x.get('demount_kits') for x in route['steps']))
                 self.assertEqual(len([x['item_id'] for x in route['steps'] if x['kind']=='research']),len(set(x['item_id'] for x in route['steps'] if x['kind']=='research')))

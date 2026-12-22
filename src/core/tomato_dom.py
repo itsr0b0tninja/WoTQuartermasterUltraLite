@@ -30,7 +30,7 @@ DOM_SCRIPT = r"""(() => {
      const c=card(label,"table"),t=c?.querySelector("table");
      if(!t)continue;
      result.analytics[label]={header:txt(c.firstElementChild),headers:[...t.querySelectorAll("thead th")].map(txt),
-       rows:[...t.querySelectorAll("tbody tr")].filter(e=>e.getClientRects().length).map(row=>[...row.querySelectorAll("td")].map(td=>({text:txt(td),images:[...td.querySelectorAll("img")].map(i=>i.alt).filter(Boolean)})))};
+       rows:[...t.querySelectorAll("tbody tr")].filter(e=>e.getClientRects().length).map(row=>[...row.querySelectorAll("td")].map(td=>({text:txt(td),images:[...td.querySelectorAll("img")].map(i=>i.alt).filter(Boolean),image_paths:[...td.querySelectorAll("img")].filter(i=>i.alt).map(i=>i.getAttribute("src"))})))};
    }
    const crew=card("Crew Skills (Garage)","section");
    result.crew=crew?[...crew.querySelectorAll("section")].map(s=>{
@@ -48,6 +48,7 @@ DOM_SCRIPT = r"""(() => {
      const ammo=section("AMMO");
      result.pro={ammo:[...ammo?.querySelectorAll('img[src*="/shells/"]')||[]].map(i=>({type:i.alt,count:txt(i.parentElement.querySelector(".count"))})),
        equipment:[...section("EQUIPMENT")?.querySelectorAll("img")||[]].map(i=>i.alt),
+       equipment_paths:[...section("EQUIPMENT")?.querySelectorAll("img")||[]].map(i=>i.getAttribute("src")),
        consumables:[...section("CONSUMABLES")?.querySelectorAll("img")||[]].map(i=>i.alt),
        specs:[...c.querySelectorAll("dt")].map(e=>({label:txt(e),value:txt(e.nextElementSibling)}))};
    }
@@ -105,7 +106,11 @@ def parse_snapshot(snapshot,tank_id,tab):
                     if len(row)!=len(h): raise EvidenceUnavailable("Column mismatch")
                     items=row[images]["images"]
                     if not items or not all(isinstance(x,str) and x for x in items): raise EvidenceUnavailable("Unidentified combination")
-                    rows.append({"items":items,"usage_pct":percent(row[i]["text"],0,100),"battles":count(row[j]["text"]),"adjusted_wr_pp":percent(row[k]["text"])})
+                    entry={"items":items,"usage_pct":percent(row[i]["text"],0,100),"battles":count(row[j]["text"]),"adjusted_wr_pp":percent(row[k]["text"])}
+                    paths=row[images].get("image_paths",[])
+                    if len(paths)==len(items) and all(isinstance(p,str) and re.fullmatch(r"/(?:equipment|field-mods)/[A-Za-z0-9_]+\.webp",p) for p in paths):
+                        entry["item_keys"]=[p.rsplit("/",1)[-1].removesuffix(".webp").removesuffix("_disabled") for p in paths]
+                    rows.append(entry)
                 if not rows: raise EvidenceUnavailable("No measured rows")
                 tables[name]={"sample_label":t["header"],"rows":rows,"coverage":"displayed rows only"}
             except (ValueError,KeyError,TypeError,IndexError):
@@ -133,4 +138,7 @@ def parse_snapshot(snapshot,tank_id,tab):
             if not ammo or not all(x["type"] for x in ammo):raise EvidenceUnavailable("No identified ammo")
         except (ValueError,KeyError,TypeError) as e:raise EvidenceUnavailable("Incomplete ammo evidence") from e
         result.update(ammo=ammo,equipment=p["equipment"],consumables=p["consumables"],specs=p["specs"],population="single publicly available player build")
+        paths=p.get("equipment_paths",[])
+        if len(paths)==len(p["equipment"]) and all(isinstance(x,str) and re.fullmatch(r"/equipment/[A-Za-z0-9_]+\.webp",x) for x in paths):
+            result["equipment_keys"]=[x.rsplit("/",1)[-1].removesuffix(".webp") for x in paths]
     return result

@@ -1,9 +1,12 @@
 """Factual configuration, fitting definitions and necessary provision costs."""
-import json
+import json,sqlite3
 from itertools import product
 from math import floor, isfinite
 from .compatibility import records, observed, compact_id
-from .module_facts import signature,obj
+from .module_facts import signature,obj,ModuleFacts
+from .module_selection import select_modules,gun_ammo_match,shell_type
+from .loadout_selection import choose_build,build_order,family,dominates,measured_rows
+from .configuration_rules import configured_projection,field_budget,field_observation,active_field_effects
 from .crew import CrewService,training_budget
 from .configuration_rules import FieldTrees, kpis, currency, numeric
 from .official_roles import resolve
@@ -248,13 +251,80 @@ def necessary_supplies(ref,tank,sig,e,settings):
     items=shells+min(sets,key=priority)
     return items,loadout_buffer(settings,e,items)[0]
 
+def slot_categories(native,live):
+    rows=(live or {}).get("equipment_slots") or native.get("slots") or []
+    return {x["index"]:obj(x.get("slot")).get("categories",[]) for x in rows if type(x.get("index")) is int}
+
+def equipment_transactions(build,e,tank,live,installed,precious):
+    """Use existing installed/depot gear; replace only with verified removal
+    transactions. An already mounted equivalent/better family is not bought again."""
+    selected={i["id"] for i in build};held=installed.get("equipment",{})
+    sources=e.removal_sources(tank)
+    removals=[q for q in sources if q["destination"] and q["id"] not in selected]
+    if set(held)-selected != {q["id"] for q in removals}:return None
+    actual=(live or {}).get("equipment") or []
+    # If mounted gear would move slots, require a verified removal quote;
+    # avoid asserting free rearrangement. Prefer its actual slot.
+    for i in build:
+        if i["id"] in held and (i["slot"]>=len(actual) or obj(actual[i["slot"]]).get("id")!=i["id"]):return None
+    dest=[dict(i) for i in build]
+    for q in removals:
+        target=next((i for i in dest if i["slot"]==q["slot"]),None)
+        if not target:return None
+        target["remove_for_slot"]=q
+    if precious:
+        for i in dest:i["transfer_sources"]=[q for q in sources if not q["destination"] and q["id"]==i["id"]]
+    return dest
+
+def observed_ammo(ref,native,sig,pro,capacity):
+    if not pro or gun_ammo_match(native,pro)!=sig[-1]:return None
+    guns=[g for group in native.get("turret_groups",[]) for t in group if observed(obj(t.get("turret")).get("compactDescr"))==sig[4] for g in t.get("guns",[]) if observed(g.get("compactDescr"))==sig[5]]
+    if len(guns)!=1:return None
+    shots=guns[0].get("shots",[]);ammo=pro["ammo"]
+    if len(shots)!=len(ammo) or sum(a["count"] for a in ammo)!=capacity:return None
+    if [shell_type(observed(obj(s.get("shell")).get("kind"))) for s in shots]!=[shell_type(a["type"]) for a in ammo]:return None
+    return [{**ref.item("ammunition","ammunition",s["shell_id"]),"count":a["count"]} for s,a in zip(shots,ammo) if a["count"]>0]
+
+def observed_fields(plan,table):
+    """Accept exact native choice identifiers only; reject ambiguous or
+    unmapped rows and never invent a field modification from its position."""
+    pairs=[s for s in plan["steps"] if s["type"]=="pair_modification"]
+    lookup={}
+    for s in pairs:
+        for c in s.get("choices",[]):
+            for key in (c["name"],c.get("image")):
+                if key:lookup.setdefault(key,[]).append((s,c))
+    candidates=[]
+    for row in measured_rows(table):
+        keys=row.get("item_keys") or row["items"]
+        matches=[lookup[x][0] for x in keys if len(lookup.get(x,[]))==1]
+        if not matches or len({s["id"] for s,c in matches})!=len(matches):continue
+        candidates.append((row,keys,matches))
+    candidates.sort(key=lambda x:len(x[1])!=len(x[2]))
+    for row,keys,matches in candidates:
+        for step,choice in matches:
+            step["choice"]=choice;step["effects"]=choice["effects"]
+            if plan["credits"] is not None:plan["credits"]+=choice["cost"].get("credits",0)
+            if plan["xp"] is not None:plan["xp"]+=choice["cost"].get("xp",0)
+            plan["effects"].append({"effects":choice["effects"],"source":"field","vehicle_class":plan.get("vehicle_class")})
+        return {**row,"matched_choices":len(matches),"unmapped_choices":len(keys)-len(matches)}
+    return None
+
 class SetupService:
     """Factual configuration and affordability foundation for Sections 03/04."""
-    def __init__(self,cache):
-        self.cache=cache;self.ref=SetupReference(cache);self.crew=CrewService(cache)
+    def __init__(self,cache,statistics=None):
+        self.cache=cache;self.ref=SetupReference(cache);self.crew=CrewService(cache);self.facts=ModuleFacts(cache);self.statistics=statistics
+    def evidence(self,tank,kind):
+        if self.statistics is None:return None
+        try:return self.statistics.get(tank,kind)
+        except (ValueError,OSError,sqlite3.Error):return None
     def recommended_module_sets(self,tank,current,policy):
-        """03A supplies evidence-backed improving module sets. No invented choices."""
-        return []
+        if policy=="Minimal":return []
+        v=self.cache.get("vehicle",tank)
+        if not v:return []
+        ev=self.evidence(tank,"pro-loadouts");pro=ev.data if ev else None
+        match=gun_ammo_match(self.ref.context(tank)[1],pro)
+        return select_modules(v,self.facts.options(tank),current,policy,match)
     def calculate(self,tank,mode,settings,state=None,*,route_preparation=False,allowed_signature=None,minimum_buffer=None,precious=True,partial_target=False):
         if mode not in ("Best","Available"):raise ValueError("Unknown setup mode")
         vehicle=self.cache.get("vehicle",tank)
@@ -266,29 +336,125 @@ class SetupService:
         stock=signature(obj(c.get("automatic_defaults")).get("stock"))
         sig=allowed_signature or mounted or stock
         if not sig:raise ValueError("No observed module configuration")
-        if allowed_signature and allowed_signature not in (mounted,stock):raise ValueError("Unverified module configuration")
-        supplies,buffer=necessary_supplies(self.ref,tank,sig,e,settings)
+        module_choice=None
+        if allowed_signature and allowed_signature not in (mounted,stock) and not any(signature(x["modules"])==allowed_signature for x in self.facts.options(tank)):
+            raise ValueError("Unverified module configuration")
+        if mode=="Best" and not allowed_signature:
+            choices=self.recommended_module_sets(tank,sig,"Best")
+            if choices:module_choice=choices[0];sig=signature(module_choice["modules"])
+        analytics=self.evidence(tank,"loadouts")
+        pro_evidence=self.evidence(tank,"pro-loadouts")
+        tables=(analytics.data or {}).get("tables",{}) if analytics and not route_preparation else {}
+        pro=(pro_evidence.data or {}) if pro_evidence else {}
+        notes=[]
+        for name,ev in (("Loadout analytics",analytics),("Public player build",pro_evidence)):
+            notes.append(name+": "+(ev.status if ev else "unavailable"))
         quality="reference or live prices"
-        if buffer is not None and minimum_buffer is not None:buffer=max(buffer,minimum_buffer)
-        module_items=[self.ref.item(k,n,mid) for (k,n),mid in zip(MODULES,sig)]
         known_unowned=isinstance(live,dict) and "inventory_id" in live and live["inventory_id"] is None
         owned=isinstance(live,dict) and live.get("inventory_id") is not None
         included={(k,mid) for (k,_),mid in zip(MODULES,stock or ())} if known_unowned else set()
         vehicle_items=[dict(id=tank,name=vehicle["name"],category="vehicle",count=1,base=vehicle["base_buy"],unlock=True)] if known_unowned else []
-        items=vehicle_items+module_items+supplies
         installed=installed_quantities(live)
         progress=(state or {}).get("progression") or {};route=progress.get("route") or [];step=route[0] if route else {}
         active=bool(progress.get("target") and progress["target"].get("status")!="completed") and not route_preparation
-        limits=spending_limits(settings,e.resources().get("credits"),buffer,active=active,active_buffer=step.get("wallet_buffer"),objective_cost=step.get("credit_cost"))
-        priced=evaluate(items,e,settings,limits,installed=installed,included=included,precious=precious) if mode=="Available" else None
-        if priced and (not (known_unowned or owned) or (owned and not mounted) or buffer is None):
-            priced["affordable"]=None
-            priced["unknown"].append("Ownership, mounted configuration or reserve not established; no purchase recommendation.")
-        notes=["Observed mounted modules (or published stock when unavailable).",
-               "Optional module, equipment, field and perk recommendations await Sections 03 and 04. No optional purchases inferred."]
+        def price_basket(items):
+            buffer=loadout_buffer(settings,e,items)[0]
+            if buffer is not None and minimum_buffer is not None:buffer=max(buffer,minimum_buffer)
+            limits=spending_limits(settings,e.resources().get("credits"),buffer,active=active,active_buffer=step.get("wallet_buffer"),objective_cost=step.get("credit_cost"))
+            priced=evaluate(items,e,settings,limits,installed=installed,included=included,precious=precious)
+            if not (known_unowned or owned) or (owned and not mounted) or buffer is None:
+                priced["affordable"]=None
+                priced["unknown"].append("Ownership, mounted configuration or reserve not established; no purchase recommendation.")
+            return buffer,priced
+        def baseline(sig):
+            supply,_=necessary_supplies(self.ref,tank,sig,e,settings)
+            mods=[{**self.ref.item(k,n,mid),"unlock":bool(mounted and mid!=mounted[j] and (k,mid) not in included)} for j,((k,n),mid) in enumerate(zip(MODULES,sig))]
+            return vehicle_items+mods+supply
+        items=baseline(sig)
+        # Available selects an affordable researched improvement, never
+        # treats a forecast research purchase as a live actionable mount.
+        if mode=="Available" and not allowed_signature and mounted and owned:
+            for candidate in self.recommended_module_sets(tank,sig,"Available"):
+                alt=signature(candidate["modules"])
+                if any(a!=b and e.unlocked(a) is not True for a,b in zip(alt,mounted)):continue
+                trial=baseline(alt)
+                if price_basket(trial)[1]["affordable"] is True:
+                    sig=alt;items=trial;module_choice=candidate;break
+        cat=self.ref.catalogue()["items"]
+        slots=slot_categories(native,live)
+        eq_items=cat["equipment"]
+        if stock and sig[-1]!=stock[-1]:
+            eq_items=[i for i in eq_items if family(i)!="tankRammer"]
+            notes.append("Non-stock gun: rammer fitting is deferred unless a matching native fit is available.")
+        eqrow,builds=choose_build(tables.get("Equipment (In-game)"),eq_items,entries,vehicle,slots,"equipment")
+        selected_equipment=[]
+        if eqrow:
+            notes.append("Observed equipment families: "+", ".join(eqrow["items"])+f" — {eqrow['usage_pct']}% usage, {eqrow['adjusted_wr_pp']:+g} pp adjusted WR"+(" (non-positive fallback)" if eqrow["adjusted_wr_pp"]<=0 else ""))
+            ordered=list(build_order(builds))
+            if mode=="Best":selected_equipment=ordered[0]
+            else:
+                held=installed.get("equipment",{})
+                def reuse(b):return (-sum(i["id"] in held or (e.depot("equipment",i["id"]) or 0)>0 for i in b),sum(i["id"] not in held for i in b))
+                ordered.sort(key=reuse)
+                for build in ordered:
+                    # Do not consume target-only experimental components on an intermediate.
+                    if not precious and any(str(i.get("internal","")).startswith("modernized") and i["id"] not in held and not (e.depot("equipment",i["id"]) or 0) for i in build):continue
+                    if any(family(old)==family(i) and (dominates(old,i) or not dominates(i,old)) and old["id"]!=i["id"] for i in build for old in cat["equipment"] if old["id"] in held):continue
+                    tx=equipment_transactions(build,e,tank,live,installed,precious)
+                    if tx and price_basket(items+tx)[1]["affordable"] is True:
+                        selected_equipment=tx;break
+                if not selected_equipment and not held:
+                    for i in ordered[0]:
+                        trial=selected_equipment+[i]
+                        if price_basket(items+trial)[1]["affordable"] is True:selected_equipment=trial
+                if len(selected_equipment)!=len(eqrow["items"]):notes.append("Observed combination not fully affordable or removal/compatibility evidence unavailable; remaining items deferred.")
+        else:notes.append("No compatible measured equipment combination; no optional purchase inferred.")
+        if mode=="Available" and not selected_equipment:
+            for i in cat["equipment"]:
+                if i["id"] in installed.get("equipment",{}):
+                    slot=next((j for j,x in enumerate(obj(live).get("equipment") or []) if obj(x).get("id")==i["id"]),None)
+                    selected_equipment.append({**i,"slot":slot,"slot_categories":slots.get(slot,[]),"vehicle_class":vehicle.get("class")})
+        # Provision policy: observed ammo belongs only to matching equipment
+        # families and uniquely identified gun, never a different pro build.
+        ammo=[i for i in items if i["category"]=="ammunition"]
+        pro_families=pro.get("equipment_keys") or pro.get("equipment",[])
+        by_internal={i["internal"]:family(i) for i in cat["equipment"]}
+        pro_families=[by_internal.get(k,k) for k in pro_families]
+        if eqrow and set(pro_families)==set(eqrow.get("item_keys") or eqrow["items"]) and len(selected_equipment)==len(eqrow["items"]):
+            alt=observed_ammo(self.ref,native,sig,pro,sum(i["count"] for i in ammo))
+            if alt:
+                trial=[i for i in items if i["category"]!="ammunition"]+alt
+                if mode=="Best" or price_basket(trial+selected_equipment)[1]["affordable"] is True:
+                    items=trial;notes.append("Ammunition from matching public player build (not aggregate popularity).")
+        conrow,conbuilds=choose_build(tables.get("Consumables (In-game)"),cat["consumables"],entries,vehicle,{},"consumables")
+        if conrow:
+            for b in conbuilds:
+                trial=[i for i in items if i["category"]!="consumables"]+b
+                if mode=="Best" or price_basket(trial+selected_equipment)[1]["affordable"] is True:
+                    items=trial;notes.append(f"Observed consumables: {conrow['usage_pct']}% usage, {conrow['adjusted_wr_pp']:+g} pp adjusted WR.");break
+        items+=selected_equipment
+        buffer,priced=price_basket(items)
+        if mode=="Best":priced=None
+        field=self.ref.field_plan(vehicle,c)
+        fieldrow=observed_fields(field,tables.get("Field Mods (In-game)"))
+        if fieldrow:notes.append(f"Observed field combination: {fieldrow['usage_pct']}% usage, {fieldrow['adjusted_wr_pp']:+g} pp adjusted WR; {fieldrow['matched_choices']} mapped, {fieldrow['unmapped_choices']} deferred.")
+        elif field["steps"]:notes.append("Optional field choices deferred: exact native choice evidence unavailable.")
+        fb=None
+        if mode=="Available" and priced and priced["affordable"] is True and fieldrow:
+            combat=count(obj(e.section("combat_xp")).get(str(tank)))
+            if combat is not None and field_observation(field,live) is not None:
+                fb=field_budget(field,live,priced["limits"]["credits"],combat,priced["free_xp_available"],priced["total"].get("credits",0))
+        if module_choice:notes.append("Role improvements: "+", ".join(module_choice["improvements"])+"; trade-offs: "+(", ".join(module_choice["tradeoffs"]) or "none observed")+".")
+        # Preserve the factual projection; forecast, not a verified server combination.
+        projection=None;unsupported=[]
+        if selected_equipment or module_choice:
+            fact=next((o for o in self.facts.options(tank) if signature(o["modules"])==sig),None)
+            if fact:
+                field_effects=field["effects"] if mode=="Best" and fieldrow else active_field_effects(field,live)[0]
+                projection,unsupported=configured_projection(fact["attrs"],selected_equipment+[i for i in items if i["category"]=="consumables"]+field_effects,fact["mechanics"],self.crew.ref.layout(tank) or [])
         result=dict(tank=vehicle,official_role=official.role or official.vehicle_class,mode=mode,items=items,priced=priced,buffer=buffer,buffer_quality=quality,stock_fit=sig==stock,
-                    complete=False,notes=notes,watch_ids=[i["id"] for i in items],crew_plan=self.crew.plan(tank,state,settings),field_plan=self.ref.field_plan(vehicle,c),
-                    recommendation_status="awaiting_empirical_configuration")
+                    complete=False,notes=notes,watch_ids=[i["id"] for i in items],crew_plan=self.crew.plan(tank,state,settings),field_plan=field,field_budget=fb,
+                    recommendation_status="awaiting_destination_crew",module_choice=module_choice,module_signature=sig,equipment_evidence=eqrow,field_evidence=fieldrow,projection=projection,projection_unknown=unsupported)
         if partial_target and priced and priced["affordable"] is not True:
             partial=partial_loadout(result,e,settings,installed,precious)
             if partial:return partial

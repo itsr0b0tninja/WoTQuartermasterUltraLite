@@ -130,6 +130,26 @@ class ActualSetupTests(unittest.TestCase):
             self.assertEqual(len(catalogue),89)
             self.assertTrue(any(i.get("upgrade_sources") for i in catalogue))
             self.assertTrue(any(e.get("type")=="classMul" for i in catalogue for e in i["effects"]))
+            # Captured public EU Manticore analytics, 22 Dec 2026. Replay
+            # observed rows, not a claim that this test makes live requests.
+            from src.core.statistics_cache import StatisticsCache
+            stats=StatisticsCache(d)
+            def row(items,keys,usage,wr,battles):
+                return dict(items=items,item_keys=keys,usage_pct=usage,adjusted_wr_pp=wr,battles=battles)
+            eq=["additionalInvisibilityDevice","coatedOptics","commandersView"]
+            fields=["Ejector Tuning","Sensitive Optics","Valves Tuning (Setup 2)","Aiming Mechanism Tuning","Reinforced Spalling Protection"]
+            fk=["improvedMuzzleBreak","increasedSensitivityOptics","improvedSpeedIndicator","improvedScope","improvedSpallingResistance"]
+            con=["Large First Aid Kit","Repair Kit","Test Skill"];ck=["largeMedkit","largeRepairkit","ration_uk"]
+            tables={"Equipment (In-game)":{"rows":[row(eq,eq,76.79,.09,383971)]},
+                    "Field Mods (In-game)":{"rows":[row(fields,fk,11.84,.24,59211)]},
+                    "Consumables (In-game)":{"rows":[row(con,ck,28.04,.32,140177)]}}
+            stats.demand(58961,"loadouts",lambda *_:dict(tank_id=58961,region="EU",tables=tables,crew=[],gaps=[]))
+            empirical=SetupService(cache,stats).calculate(58961,"Best",DEFAULTS)
+            self.assertEqual(len([i for i in empirical["items"] if i["category"]=="equipment"]),3)
+            self.assertEqual({i["internal"] for i in empirical["items"] if i["category"]=="consumables"},set(ck))
+            self.assertEqual(empirical["field_evidence"]["matched_choices"],3)
+            self.assertEqual(empirical["field_evidence"]["unmapped_choices"],2)
+            self.assertIsNotNone(empirical["projection"])
             available=service.calculate(58961,"Available",DEFAULTS)
             self.assertIsNot(available["priced"]["affordable"],True)
             # Simulated current connector snapshot with all stock modules installed.

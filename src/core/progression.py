@@ -286,7 +286,7 @@ class ProgressionService:
             if not final and (policy=='Minimal' or not grind):return
             current=sig_for(t)
             if not current:return
-            # Future 03A returns only evidence-backed improving coherent sets.
+            # Role-benefiting native coherent sets; no artificial ranking.
             for opt in self.setup.recommended_module_sets(t,current,policy):
                 sig=signature(opt['modules'])
                 if not sig or sig==current:continue
@@ -391,7 +391,7 @@ class ProgressionService:
         if any(x.get('target_vehicle') for x in route):notes.append('Vehicle research uses captured discounts and native creation quotes for the final target only; otherwise published base XP.')
         if not e.live:notes.append('Cached account observations: reconnect to confirm decisions.')
         if settings['free_xp_enabled'] and 'free_xp' not in e.resources():notes.append('Free XP balance unavailable; none allocated.')
-        notes.append("Optional configuration advice awaits Sections 03/04; no unverified optional purchases.")
+        notes.append("Optional equipment and crew progression integration awaits Section 04; no unverified optional purchases.")
         return self.result(route,e,settings,limited,notes)
     def result(self,route,e,settings,limited=False,notes=None,checklist=None,status='active'):
         for s in route:

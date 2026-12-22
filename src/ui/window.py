@@ -47,6 +47,8 @@ class Window(QMainWindow):
         self.reference_cache = None
         self.setup_service = None
         self.setup_future = None
+        self.setup_fetching = False
+        self.setup_close_pending = False
         self.setup_epoch = 0
         self.setup_watch = []
         self.setup_crew_watch=[];self.progress_crew_watch=[];self.crew_roster_watch=False;self.setup_roster_watch=False
@@ -451,7 +453,11 @@ class Window(QMainWindow):
 
     def set_reference(self, cache, note):
         self.reference_cache = cache
-        self.setup_service = SetupService(cache) if cache is not None and hasattr(cache,"identity") else None
+        stats=None
+        if cache is not None and hasattr(cache,"identity"):
+            try:stats=StatisticsCache(self.settings.root)
+            except (OSError,sqlite3.Error):self.logger.warning("SETUP_STATISTICS_CACHE_UNAVAILABLE",exc_info=True)
+        self.setup_service = SetupService(cache,stats) if cache is not None and hasattr(cache,"identity") else None
         self.route_service=ProgressionService(cache,self.setup_service) if self.setup_service else None
         self.route_token=None;self.route_epoch+=1
         self.advice_service=ProgressAdvice(self.route_service) if self.route_service else None
@@ -657,10 +663,10 @@ class Window(QMainWindow):
         if not hasattr(self,"calculate"):return
         try:ready=bool(self.rank_generation())
         except (ValueError,OSError,sqlite3.Error):ready=False
-        busy=self.rank_search is not None
+        busy=self.rank_search is not None or self.setup_fetching
         valid=any(c.isChecked() for c in self.tiers.values()) if self.by_role.isChecked() else self.calc_tank.current_data() is not None
         self.calculate.setEnabled(ready and not busy and valid)
-        self.cancel_calculation.setEnabled(busy and not self.rank_search.cancelled)
+        self.cancel_calculation.setEnabled(self.rank_search is not None and not self.rank_search.cancelled)
         self.confirm_target.setEnabled(bool(self.preview_account and self.selected_rank_row() is not None and self.preview_account==self.rendered_account_key and not busy and ready))
 
     def direct_tank_selected(self,_):
@@ -696,7 +702,7 @@ class Window(QMainWindow):
             self.calc_results.setText("Local statistics cache unavailable.");return
         self.rank_progress.setRange(0,len(vehicles));self.rank_progress.setValue(0);self.rank_progress.show()
         self.calc_results.setText(f"Retrieving statistics for {len(vehicles)} matching tanks. Cached entries are reused.")
-        self.update_calculator_controls();self.rank_timer.start()
+        self.update_calculator_controls();self.update_setup_controls();self.rank_timer.start()
 
     def cancel_rank(self):
         if self.rank_search:
@@ -719,6 +725,7 @@ class Window(QMainWindow):
         if not search.done:
             self.rank_timer.start();return
         self.rank_search=None
+        self.update_setup_controls()
         if self.rank_browser is not None:
             self.rank_browser.close();self.rank_browser=None
         self.rank_progress.hide()
@@ -792,7 +799,7 @@ class Window(QMainWindow):
         form.addRow("Setup mode", self.setup_mode)
         body.addLayout(form)
         self.configure = unavailable_button("Calculate setup")
-        self.configure.clicked.connect(self.start_setup)
+        self.configure.clicked.connect(lambda *_:self.start_setup())
         self.setup_tank.selectionChanged.connect(lambda *_:self.invalidate_setup())
         self.setup_mode.currentTextChanged.connect(lambda *_:self.recalculate_setup())
         body.addWidget(self.configure)
@@ -807,7 +814,7 @@ class Window(QMainWindow):
 
     def update_setup_controls(self):
         if hasattr(self,"configure"):
-            self.configure.setEnabled(self.setup_service is not None and self.setup_tank.current_data() is not None and self.setup_future is None)
+            self.configure.setEnabled(self.setup_service is not None and self.setup_tank.current_data() is not None and self.setup_future is None and not self.setup_fetching and self.rank_search is None)
 
     def invalidate_setup(self):
         if not hasattr(self,"setup_results"):return
@@ -826,7 +833,7 @@ class Window(QMainWindow):
         if not hasattr(self,"setup_results"):return
         had_result=self.setup_last is not None
         self.invalidate_setup()
-        if had_result:QTimer.singleShot(0,self.start_setup)
+        if had_result:QTimer.singleShot(0,lambda:self.start_setup(False))
 
     @staticmethod
     def crew_lines(plan,show_books=False):
@@ -903,13 +910,41 @@ class Window(QMainWindow):
     def refresh_setup_evidence(self,state):
         if self.setup_last is not None and self.setup_mode.currentText() in ("Available","Best"):
             if self.setup_evidence(state)!=self.setup_last and self.setup_future is None and self.configure.isEnabled():
-                self.start_setup()
+                self.start_setup(False)
 
-    def start_setup(self):
-        if not self.configure.isEnabled():return
+    def start_setup(self,fetch=True):
+        if not self.configure.isEnabled() or self.rank_search is not None or self.setup_fetching:return
         state=self.accounts.view() if self.accounts else None
         self.setup_last=self.setup_evidence(state)
         self.setup_job=(self.setup_epoch,self.setup_tank.current_data())
+        job=self.setup_job;service=self.setup_service
+        vehicle=next((v for v in self.reference_vehicles if v["id"]==job[1]),None)
+        stats=getattr(service,"statistics",None)
+        if fetch and stats and vehicle:
+            self.setup_fetching=True;self.update_setup_controls();self.update_calculator_controls()
+            self.setup_results.setText("Retrieving public tank configuration evidence…")
+            browser=None
+            def cancelled():return job!=(self.setup_epoch,self.setup_tank.current_data()) or self.setup_close_pending or service is not self.setup_service
+            try:
+                for kind in ("loadouts","pro-loadouts"):
+                    if cancelled():break
+                    def read(tid,tab):
+                        nonlocal browser
+                        try:
+                            if browser is None:browser=PublicBrowser()
+                            return browser.read(tid,slug(vehicle),tab,cancelled=cancelled)
+                        except (ImportError,RuntimeError) as err:raise EvidenceUnavailable("Browser transport unavailable") from err
+                    evidence=stats.demand(job[1],kind,read)
+                    if evidence.error and any(x in evidence.error.lower() for x in ("denied","policy","transport","cancelled")):break
+            except (ValueError,OSError,sqlite3.Error):
+                self.logger.warning("SETUP_EVIDENCE_UNAVAILABLE",exc_info=True)
+            finally:
+                if browser is not None:browser.close()
+                self.setup_fetching=False;self.update_setup_controls();self.update_calculator_controls()
+            if self.setup_close_pending:QTimer.singleShot(0,self.close);return
+            if cancelled():return
+            state=self.accounts.view() if self.accounts else None
+            self.setup_last=self.setup_evidence(state)
         self.setup_results.setText("Calculating documented setup and costs…")
         self.setup_future=self.service_executor.submit(self.setup_service.calculate,self.setup_job[1],
             self.setup_mode.currentText(),dict(self.settings.values),state)
@@ -932,7 +967,7 @@ class Window(QMainWindow):
             if value is None:return "unknown"
             return ", ".join(f"{v:,} { {'crystal':'bonds'}.get(k,k) }" for k,v in value.items()) or "0"
         lines=[f"{r['tank']['name']} — {r['official_role']} ({r['mode']})",
-               "Published stock configuration" if r["stock_fit"] else "Observed mounted configuration",
+               "Published stock configuration" if r["stock_fit"] else "Observed compatible module configuration",
                "Full-loadout credit buffer: "+("unknown" if r["buffer"] is None else f"{r['buffer']:,}")+" ("+r["buffer_quality"]+")"]
         if r["priced"]:
             p=r["priced"]
@@ -953,7 +988,7 @@ class Window(QMainWindow):
                 lines.append(f"{category} — {item['name']} ×{item['count']}"+(f" | {cats} slot" if cats else ""))
         field=r.get("field_plan") or {}
         if field.get("status") not in (None,"not_applicable"):
-            lines.append("Field modifications — published reference, optional choices deferred; "+("verified existing unlocks and paid choices" if (r.get("field_budget") or {}).get("status")=="known_state" else "existing unlocks and paid choices unverified"))
+            lines.append("Field modifications — published reference; "+("verified existing unlocks and paid choices" if (r.get("field_budget") or {}).get("status")=="known_state" else "existing unlocks and paid choices unverified"))
             if field.get("tree"):lines.append("Game tree: "+field["tree"])
             if field.get("xp") is not None:lines.append(f"From zero: {field['xp']:,} XP + {field['credits']:,} credits (not included in current Available basket)")
             for step in field.get("steps",[]):
@@ -970,7 +1005,7 @@ class Window(QMainWindow):
             elif budget.get("status")=="deferred_optional":
                 lines.append("Field improvements deferred behind mandatory loadout and crew preparation.")
             elif budget.get("status")=="known_state":
-                lines.append(f"Incremental field spend included: {budget['credits']:,} credits; {budget['combat_xp']:,} combat XP; {budget['free_xp']:,} free XP")
+                lines.append(f"Separate incremental field forecast: {budget['credits']:,} credits; {budget['combat_xp']:,} combat XP; {budget['free_xp']:,} free XP")
         for slot,categories in r.get("slot_suggestions",[]):
             unlock=field.get("slot") or {}
             lines.append(f"Slot {slot+1}: candidate specialisation {', '.join(categories)} — field step {unlock.get('step','?')} ({coins(unlock.get('cost'))} XP unlock evidence, current state unknown)")
@@ -986,8 +1021,11 @@ class Window(QMainWindow):
         if r.get("crew_plan"):
             lines.extend(self.crew_lines(r["crew_plan"],r["mode"]=="Available"))
             self.setup_crew_watch=r["crew_plan"].get("watch_ids",[]);self.setup_roster_watch=r["crew_plan"].get("watch_roster",False)
+        if r.get("projection"):
+            lines.append("Reference projected physical stats (not live): "+", ".join(f"{k}: {v:.2f}" for k,v in r["projection"].items() if isinstance(v,(int,float)) and k in ("view","still","moving","power","dpm","hp")))
+        if r.get("projection_unknown"):lines.append("Unmodelled effects: "+", ".join(r["projection_unknown"]))
         lines.extend(r["notes"])
-        if not r["complete"]:lines.append("Partial setup: evidence-based optional recommendations pending.")
+        if not r["complete"]:lines.append("Partial setup: destination crew and/or deferred improvements remain.")
         self.setup_results.setText("\n".join(lines))
         self.logger.info("SETUP_CALCULATED tank=%s mode=%s complete=%s",r["tank"]["id"],r["mode"],r["complete"])
         self.setup_watch=r["watch_ids"]
@@ -1141,6 +1179,8 @@ class Window(QMainWindow):
         self.show()
 
     def closeEvent(self, event):
+        if self.setup_fetching:
+            self.setup_close_pending=True;event.ignore();return
         if self.rank_search is not None:
             self.rank_close_pending=True;self.cancel_rank();event.ignore();return
         if self.updates and self.updates.future is not None:

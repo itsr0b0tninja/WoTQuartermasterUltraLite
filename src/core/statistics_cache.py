@@ -53,6 +53,7 @@ class StatisticsCache:
                 for row in table["rows"]:
                     if not isinstance(row,dict) or not _names(row.get("items")) or not _number(row.get("usage_pct"),0,100) or not _number(row.get("adjusted_wr_pp"),-100,100) or type(row.get("battles")) is not int or row["battles"]<0:
                         raise EvidenceUnavailable("Malformed analytics row")
+                    if "item_keys" in row and (not _names(row["item_keys"]) or len(row["item_keys"])!=len(row["items"])):raise EvidenceUnavailable("Malformed item identities")
             for seat in crew:
                 if not isinstance(seat,dict) or not isinstance(seat.get("seat"),str) or not _names(seat.get("roles")) or not isinstance(seat.get("perks"),list) or not seat["perks"]:
                     raise EvidenceUnavailable("Malformed crew seat")
