@@ -7,7 +7,7 @@ import sys
 from .database import Database
 
 PRODUCT = "WoTQuartermasterUltraLite"
-VERSION = "1.0.0"  # release metadata changes in 06B
+VERSION = "1.1.0"
 PRIORITY_SECONDS = 5
 GENERAL_SECONDS = 60
 POLICIES = ("Minimal", "Optimal", "Full")

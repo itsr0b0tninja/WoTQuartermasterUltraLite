@@ -47,8 +47,15 @@ def ordered(rows):
     for value in sorted(groups,reverse=True):
         group=groups[value]
         # Only compare a common measured cohort population across the whole tied group.
-        field=next((k for k in ("cohort_battles","cohort_players") if all(r.get(k) is not None for r in group)),None)
-        result.extend(sorted(group,key=lambda r:(-r[field] if field else 0,r["id"])))
+        # Approved order: same-cohort unique players first, then battles
+        # only where comparable for every remaining tied entry, then ID.
+        player_groups=defaultdict(list)
+        has_players=all(r.get("cohort_players") is not None for r in group)
+        for r in group:player_groups[r["cohort_players"] if has_players else 0].append(r)
+        for players in sorted(player_groups,reverse=True):
+            tied=player_groups[players]
+            has_battles=all(r.get("cohort_battles") is not None for r in tied)
+            result.extend(sorted(tied,key=lambda r:(-r["cohort_battles"] if has_battles else 0,r["id"])))
     return result[:10]
 
 @dataclass

@@ -20,6 +20,27 @@ from .ui.updates import Updates
 from .core import updater
 
 
+def smoke_webengine():
+    """Prove frozen QtWebEngine renderer/JavaScript works without network."""
+    from PySide6.QtCore import QEventLoop, QTimer, QUrl
+    from .core.tomato_browser import PublicBrowser
+    from .core.tomato_dom import DOM_SCRIPT, tank_url, parse_snapshot
+    browser=PublicBrowser();loop=QEventLoop();timer=QTimer();timer.setSingleShot(True)
+    result=[]
+    def loaded(ok):
+        if not ok:loop.quit();return
+        browser.page.runJavaScript(DOM_SCRIPT,lambda payload:(result.append(payload),loop.quit()))
+    # Use a local synthetic document rather than contacting the source.
+    try:
+        browser.page.loadFinished.connect(loaded)
+        browser.page.setHtml('<main><h1>Manticore</h1><button aria-pressed="true">EU</button><button role="tab" aria-selected="true">Stats</button><div><button role="radio" aria-checked="true">Recent 30 Days</button></div><div><span>52–56% players</span><div>−0.70%</div></div></main>',QUrl(tank_url(58961,"manticore","stats")))
+        timer.timeout.connect(loop.quit);timer.start(15000);loop.exec();timer.stop()
+        if not result or parse_snapshot(result[0],58961,"stats")["differential_pp"]!=-.7:
+            raise RuntimeError("QtWebEngine DOM smoke check failed")
+    finally:
+        browser.close()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, help="Independent local data folder")
@@ -100,6 +121,8 @@ def main(argv=None):
                         updater.confirm_health(root,args.update_health)
                         window.poll_connector();connector_timer.start(1000)
                     window.updates.start()
+                    if args.smoke_test:
+                        smoke_webengine();logger.info("WEBENGINE_SMOKE_PASSED")
                 except Exception:
                     logger.warning("REFERENCE_LOAD_FAILED")
                     window.set_reference(None,"Shared database or compatibility cache unavailable. Verified repair required.")

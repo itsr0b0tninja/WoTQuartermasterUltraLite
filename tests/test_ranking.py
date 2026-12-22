@@ -21,6 +21,15 @@ class RankingTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in ordered(rows)],list(range(12,2,-1)))
         rows[0]["cohort_battles"]=None
         self.assertEqual([r["id"] for r in ordered(rows)],list(range(1,11)))
+    def test_tie_prefers_players_then_battles_then_id(self):
+        rows=[dict(id=1,differential_pp=1,cohort_players=100,cohort_battles=5000),
+              dict(id=2,differential_pp=1,cohort_players=101,cohort_battles=30),
+              dict(id=3,differential_pp=1,cohort_players=101,cohort_battles=40)]
+        self.assertEqual([r["id"] for r in ordered(rows)],[3,2,1])
+        rows[2]["cohort_battles"]=None
+        self.assertEqual([r["id"] for r in ordered(rows)],[2,3,1])
+        rows[2].update(cohort_players=None,cohort_battles=40)
+        self.assertEqual([r["id"] for r in ordered(rows)],[1,3,2])
     def test_stale_missing_and_global_failure(self):
         with tempfile.TemporaryDirectory() as root:
             now=[1];cache=StatisticsCache(root,lambda:now[0]);vs=[tank(i) for i in range(1,5)]

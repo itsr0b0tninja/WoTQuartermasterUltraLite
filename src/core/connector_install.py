@@ -78,7 +78,17 @@ class AcceptanceTransport(Transport):
             e=self.local()
             if e is None:raise
             return {"app":None,"connector":e}
-        if m["connector"] is None:return {**m,"connector":self.local()}
+        published=m["connector"]
+        # A verified local acceptance build must win over an older public
+        # connector, but an equal/newer official connector remains authoritative.
+        # If the bundle is corrupt or absent, do not hide the published entry.
+        if published is None or version(published["version"])<version(self.current):
+            try:local=self.local()
+            except (OSError,ValueError,zipfile.BadZipFile):
+                if published is None:raise
+                local=None
+            if local is not None and (published is None or version(local["version"])>version(published["version"])):
+                return {**m,"connector":local}
         return m
     def is_acceptance(self,e):
         try:return e is not None and self.local()==e

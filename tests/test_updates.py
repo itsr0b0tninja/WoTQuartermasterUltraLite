@@ -3,6 +3,7 @@ import hashlib,io,json,logging,os,sqlite3,tempfile,unittest,zipfile
 from pathlib import Path
 from unittest.mock import patch
 from src.core import updater
+from src.core.foundation import VERSION
 from src.core.update_transport import Transport,RELEASE,EXE,asset,component_manifest,connector_name,version
 from src.core.connector_install import AcceptanceTransport,ConnectorInstaller,MOD,INI,MEMBER,validate_mod
 from src.core.database_updates import DatabaseUpdates
@@ -115,10 +116,14 @@ class UpdateTests(unittest.TestCase):
         installer.remove();self.assertFalse((mods/MOD).exists());self.assertEqual(foreign.read_bytes(),b"keep")
     def test_unpublished_acceptance_bundle(self):
         from tools.acceptance_bundle import create
-        game,mods=self.game();raw=mod_bytes("1.0.0")
-        (self.install/connector_name("1.0.0")).write_bytes(raw)
+        game,mods=self.game();raw=mod_bytes(VERSION)
+        (self.install/connector_name(VERSION)).write_bytes(raw)
         m=create(self.install,"2.4.2.2")
-        t=AcceptanceTransport(Fixture(),self.install)
+        # Existing public v1.0.0 must not mask the newer local acceptance artifact.
+        official=Fixture(app=entry("1.0.0",b"MZold"),mod=entry("1.0.0",mod_bytes("1.0.0"),True))
+        t=AcceptanceTransport(official,self.install)
+        self.assertEqual(t.manifest()["app"],official.app)
+        self.assertEqual(t.manifest()["connector"],m["connector"])
         installer=ConnectorInstaller(self.root,"a"*32,t,closed=lambda:True)
         e,note=installer.check(game)
         self.assertEqual(e,m["connector"]);self.assertIn("Unpublished",note)
@@ -126,7 +131,8 @@ class UpdateTests(unittest.TestCase):
         installer.remove()
         self.exe.write_bytes(b"MZtampered")
         with self.assertRaises(ValueError):t.local()
-        published=Fixture(mod=entry("1.1.0",mod_bytes("1.1.0"),True))
+        self.assertEqual(t.manifest()["connector"],official.mod)
+        published=Fixture(mod=entry(VERSION,mod_bytes(VERSION),True))
         self.assertEqual(AcceptanceTransport(published,self.install).manifest()["connector"],published.mod)
     def test_managed_connector_version_mismatch_rejected(self):
         from src.core.connector import ConnectorClient,atomic_json
