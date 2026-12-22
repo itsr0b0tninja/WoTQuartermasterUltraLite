@@ -3,7 +3,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (QFrame, QLabel, QListWidget, QListWidgetItem, QLineEdit,
     QVBoxLayout, QPushButton, QScrollArea, QWidget, QMenu, QWidgetAction,
-    QGridLayout, QHBoxLayout, QToolButton, QSizePolicy, QLayout, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView)
+    QGridLayout, QHBoxLayout, QToolButton, QSizePolicy, QLayout, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QAbstractScrollArea)
 
 STYLE = """
 QWidget { background: #161a1c; color: #e5ece9; font-family: 'Segoe UI', sans-serif; font-size: 13px; }
@@ -203,7 +203,12 @@ def table_style(table):
     table.verticalHeader().setDefaultSectionSize(38)
     table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
     table.horizontalHeader().setMinimumSectionSize(65)
-    table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+    # The header can be wider than the viewport. Scroll the table itself,
+    # not the surrounding tab; native Windows style hints may be very wide.
+    table.setSizeAdjustPolicy(QAbstractScrollArea.SizeAdjustPolicy.AdjustIgnored)
+    table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+    table.setMinimumWidth(0)
+    table.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
     return table
 
 

@@ -78,3 +78,10 @@ class VisualUI(unittest.TestCase):
         self.assertEqual(w.result_table.currentRow(),1)
         self.assertEqual(w.result_table.rowCount(),10)
         self.assertEqual(w.result_table.item(9,1).toolTip(),rows[9]["name"])
+        # A wide table must scroll internally, rather than forcing the whole
+        # page to grow horizontally under native style/column size hints.
+        for i in range(8):w.result_table.setColumnWidth(i,250)
+        w.resize(680,460);self.app.processEvents()
+        self.assertEqual(w.pages["Calculator"].horizontalScrollBar().maximum(),0)
+        self.assertGreater(w.result_table.horizontalScrollBar().maximum(),0)
+        self.assertEqual(w.result_table.currentRow(),1)

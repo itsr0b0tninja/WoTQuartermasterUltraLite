@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from PySide6.QtCore import QByteArray, Qt, QTimer
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFormLayout, QFrame,
     QHBoxLayout, QMainWindow, QPlainTextEdit, QPushButton, QRadioButton, QSpinBox, QMessageBox,
-    QStackedWidget, QVBoxLayout, QWidget, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QProgressBar, QGridLayout, QToolButton)
+    QStackedWidget, QVBoxLayout, QWidget, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QProgressBar, QGridLayout, QToolButton, QSizePolicy)
 
 from ..core.foundation import (DEFAULTS, MAX_NUMBER, POLICIES, VERSION,
                                 PRIORITY_SECONDS, GENERAL_SECONDS, rules)
@@ -693,26 +693,33 @@ class Window(QMainWindow):
     def calculator(self):
         page, layout = scroll_page()
         box, body = panel("Choose a progression target")
-        self.by_role = QRadioButton("Rank tanks by official class and role")
+        self.by_role = QRadioButton("Rank by official class and role")
         self.by_tank = QRadioButton("Choose a specific researchable tank")
         group = QButtonGroup(box)
         group.addButton(self.by_role);group.addButton(self.by_tank)
         self.by_role.setChecked(True)
-        mode_row=QHBoxLayout();mode_row.addWidget(self.by_role);mode_row.addWidget(self.by_tank);body.addLayout(mode_row)
+        body.addWidget(self.by_role);body.addWidget(self.by_tank)
         self.calc_modes = QStackedWidget()
+        self.calc_modes.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
+        self.calc_modes.setMinimumWidth(0)
         role_page = QWidget();form = QGridLayout(role_page)
-        form.setContentsMargins(0,0,0,0);form.setColumnStretch(1,1);form.setColumnStretch(3,1)
+        form.setContentsMargins(0,0,0,0);form.setColumnStretch(1,1)
         self.calc_class = choice(CLASSES.values())
         self.calc_role = QComboBox()
+        for field in (self.calc_class,self.calc_role):
+            field.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            field.setMinimumContentsLength(10)
+            field.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+            field.setMinimumWidth(120)
         form.addWidget(label("Class"),0,0);form.addWidget(self.calc_class,0,1)
-        form.addWidget(label("Official role"),0,2);form.addWidget(self.calc_role,0,3)
+        form.addWidget(label("Official role"),1,0);form.addWidget(self.calc_role,1,1)
         self.nation = SearchDropdown("All nations")
-        self.nation.setEnabled(False);form.addWidget(label("Nation"),1,0);form.addWidget(self.nation,1,1,1,3)
+        self.nation.setEnabled(False);form.addWidget(label("Nation"),2,0);form.addWidget(self.nation,2,1)
         tiers = QWidget();tier_layout = QGridLayout(tiers)
         tier_layout.setContentsMargins(0,0,0,0);self.tiers = {}
         for i,name in enumerate(("I","II","III","IV","V","VI","VII","VIII","IX","X","XI"),1):
-            check=QCheckBox(name);check.setChecked(i>=6);self.tiers[i]=check;tier_layout.addWidget(check,(i-1)//6,(i-1)%6)
-        form.addWidget(label("Tiers"),2,0);form.addWidget(tiers,2,1,1,3);self.calc_modes.addWidget(role_page)
+            check=QCheckBox(name);check.setChecked(i>=6);self.tiers[i]=check;tier_layout.addWidget(check,(i-1)//4,(i-1)%4)
+        form.addWidget(label("Tiers"),3,0);form.addWidget(tiers,3,1);self.calc_modes.addWidget(role_page)
         tank_page=QWidget();tank_form=QFormLayout(tank_page)
         self.calc_tank=SearchDropdown("Tank database unavailable");self.calc_tank.setEnabled(False)
         tank_form.addRow("Tank",self.calc_tank);self.calc_modes.addWidget(tank_page)
