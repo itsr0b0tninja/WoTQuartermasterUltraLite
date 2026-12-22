@@ -6,14 +6,13 @@ from src.core.reference import ReferenceDatabase,read_json
 from src.core.compatibility import CompatibilityCache
 from src.core.database import Database
 from src.core.configuration import SetupService
-from src.core.suitability import Suitability
 
 def state_for(target,unlocks,xp,roots=(),free=0,quotes=None):
     data={'research':{'unlocked_item_ids':unlocks,'initial_unlocks':list(roots)},'ownership':{'inventory_ids':[]},
           'combat_xp':{str(k):v for k,v in xp.items()},'depot':{k:{} for k in ('SHELL','EQUIPMENT','OPTIONALDEVICE','GUN','TURRET','CHASSIS','ENGINE','RADIO','FUEL_TANK')},
           'resources':{'credits':10000000,'free_xp':free}}
     if quotes:data['priority_configuration']=quotes
-    s={'live':True,'progression':{'target':{'tank_id':target,'name':'Target','subrole':'Active Scout'}},'sections':{k:{'data':v,'synced_at':1} for k,v in data.items()}}
+    s={'live':True,'progression':{'target':{'tank_id':target,'name':'Target'}},'sections':{k:{'data':v,'synced_at':1} for k,v in data.items()}}
     s['sections']['sync_quality']={'data':{'game_version':'2.4.2.2','heartbeat_at':1,'resource_at':1,'resource_fields':['credits','free_xp'],'sections':{k:{'status':'ok','sampled_at':1} for k in data}}}
     return s
 
@@ -89,7 +88,7 @@ class ProgressionTests(unittest.TestCase):
         self.assertEqual([e['target'] for e in g.solve(2,{1,12})[0]],[2])
     def test_export(self):
         with tempfile.TemporaryDirectory() as d:
-            path=write_checklist(d,'eu-'+('a'*24),{'tank_id':2,'name':'Tank','subrole':'Scout'},['First','Second'])
+            path=write_checklist(d,'eu-'+('a'*24),{'tank_id':2,'name':'Tank','role':'Scout'},['First','Second'])
             self.assertIn('1. First\n2. Second',path.read_text())
 
 @unittest.skipUnless(os.environ.get('ULTRALITE_TEST_MANIFEST'),'Official fixture not supplied')
@@ -99,7 +98,7 @@ class OfficialRouteTests(unittest.TestCase):
             manifest=Path(os.environ['ULTRALITE_TEST_MANIFEST']);m=read_json(manifest)
             ref=ReferenceDatabase(d);ref.install_local(manifest.parent/m['name'],m)
             cache=CompatibilityCache(Database(d),ref);cache.ensure()
-            scorer=Suitability(cache);service=ProgressionService(cache,scorer,SetupService(cache,scorer))
+            service=ProgressionService(cache,SetupService(cache))
             g=service.reference();roots={v['id'] for v in g.vehicles.values() if v['tier']==1}
             conditional=0
             for tid in g.vehicles:
@@ -111,12 +110,12 @@ class OfficialRouteTests(unittest.TestCase):
                 self.assertIn(tid,done)
                 conditional+=any(r['status']=='conditional_lobby_turret' for r in rows)
             self.assertEqual((len(g.vehicles),len(roots),conditional),(429,11,13))
-            from src.core.suitability import signature
+            from src.core.module_facts import signature
             for tid in roots:
-                items,reserve=service.supplies(tid,signature(g.compat[tid]['automatic_defaults']['stock']),RouteEvidence({},m['game_version']),DEFAULTS,None)
+                items,reserve=service.supplies(tid,signature(g.compat[tid]['automatic_defaults']['stock']),RouteEvidence({},m['game_version']),DEFAULTS)
                 self.assertIsNotNone(reserve,(tid,items))
                 self.assertTrue(all(i['category']=='ammunition' for i in items))
-            items,reserve=service.supplies(6993,signature(g.compat[6993]['automatic_defaults']['stock']),RouteEvidence({},m['game_version']),DEFAULTS,None)
+            items,reserve=service.supplies(6993,signature(g.compat[6993]['automatic_defaults']['stock']),RouteEvidence({},m['game_version']),DEFAULTS)
             self.assertEqual(reserve,515000)
             s=state_for(58961,[59473],{59473:210000},roots)
             s['sections']['sync_quality']['data']['game_version']=m['game_version']
@@ -143,7 +142,8 @@ class OfficialRouteTests(unittest.TestCase):
             # compatible module and equipment records. No redundant LHMTV purchase.
             for policy in ('Optimal','Full'):
                 route=service.calculate(s,{**DEFAULTS,'spending':policy})
-                self.assertTrue(any(x['tank_id']==58705 and x.get('forecast') for x in route['steps']))
+                self.assertFalse(any(x.get('forecast') for x in route['steps']))
+                self.assertTrue(any('Optional configuration advice awaits' in x for x in route['notes']))
                 self.assertFalse(any(x['tank_id']==59473 and x['kind'] in ('purchase_module','mount_module') for x in route['steps']))
                 self.assertFalse(any(x.get('demount_kits') for x in route['steps']))
                 self.assertEqual(len([x['item_id'] for x in route['steps'] if x['kind']=='research']),len(set(x['item_id'] for x in route['steps'] if x['kind']=='research')))
@@ -158,7 +158,7 @@ class OfficialRouteTests(unittest.TestCase):
                 st['sections'][k]={'data':v,'synced_at':1}
                 st['sections']['sync_quality']['data']['sections'][k]={'status':'ok','sampled_at':1}
             sig=service.reference().compat[58961]['automatic_defaults']['stock']
-            from src.core.suitability import signature
+            from src.core.module_facts import signature
             modules={k:{'id':i} for (k,_),i in zip(MODULES,signature(sig))}
             seats=service.setup.crew.ref.layout(58961)
             crew={str(100+i):{'invID':100+i,'fullUserName':'Crew '+str(i),'nationID':5,'role':seat['role'],'isDismissed':False,'isInTank':True,'vehicleInvID':7,'vehicleSlotIdx':i,'native_vehicle_id':58961,'roleLevel':100,'skills':[]} for i,seat in enumerate(seats)}
@@ -172,23 +172,19 @@ class OfficialRouteTests(unittest.TestCase):
             self.assertIn(first['status'],('live','partial'))
             self.assertTrue(any(a['kind']=='ammunition' for a in first['recommendations']))
             actual=st['sections']['priority_configuration']['data']['58961']
-            supplies,_=service.supplies(58961,mounted_signature(actual),RouteEvidence(st,m['game_version']),DEFAULTS,None)
+            supplies,_=service.supplies(58961,mounted_signature(actual),RouteEvidence(st,m['game_version']),DEFAULTS)
             actual['ammunition']=[{'id':i['id'],'count':i['count']} for i in supplies if i['category']=='ammunition']
             actual['consumables']=[{'id':i['id']} for i in supplies if i['category']=='consumables']
             self.assertFalse(advice.calculate(st,DEFAULTS)['recommendations'])
             # Verified named native perk eligibility, then selection/readback.
             member=crew['100']
             member.update(maxSkillsCount=6,newSkillsCount=[1,100],newFreeSkillsCount=0,selectedFreeSkillsCount=0)
-            plan=service.setup.crew.plan(58961,'Passive Scout',st,DEFAULTS,target=58961,progression=True)
-            choices=[a for a in plan['advice'] if a['kind']=='perk' and a['crew_id']==100]
-            self.assertTrue(choices)
-            self.assertTrue(any(a['kind']=='perk' and 'Crew 0' in a['text'] for a in advice.calculate(st,DEFAULTS,choices)['recommendations']))
-            member['skills']=[{'name':choices[0]['perk'],'level':100}]
-            member['newSkillsCount']=[0,0]
-            plan=service.setup.crew.plan(58961,'Passive Scout',st,DEFAULTS,target=58961,progression=True)
-            self.assertFalse(any(a['kind']=='perk' and a['crew_id']==100 for a in plan['advice']))
+            plan=service.setup.crew.plan(58961,st,DEFAULTS,target=58961,progression=True)
+            self.assertFalse(any(a['kind']=='perk' for a in plan['advice']))
+            self.assertTrue(any(slot['status']=='Available to select' for slot in plan['members'][0]['perks'][0]['slots']))
             # Restore the original zero-funds completion setup.
             actual['ammunition']=[];actual['consumables']=[]
             result=service.calculate(st,DEFAULTS)
-            self.assertEqual(result['status'],'completed',result)
-            self.assertTrue(result['checklist']);self.assertFalse(result['steps'])
+            self.assertEqual(result['status'],'active',result)
+            self.assertEqual(result['steps'][0]['kind'],'review_setup')
+            self.assertFalse(result['checklist'])

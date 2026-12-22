@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from src.core.foundation import (DEFAULTS, Settings, validate, effective_policy, crew_transfer_allowed,
-                                 wallet_buffer, rules, ROLES)
+                                 wallet_buffer, rules)
 
 
 class FoundationTests(unittest.TestCase):
@@ -31,18 +31,13 @@ class FoundationTests(unittest.TestCase):
             loaded.save(reset=True)
             self.assertEqual(Settings(root).values, DEFAULTS)
 
-    def test_corrupt_settings_preserved_until_reset(self):
+    def test_legacy_ini_ignored_and_not_modified(self):
         with tempfile.TemporaryDirectory() as root:
-            path = Path(root) / "ultralite-settings.ini"
-            path.write_text("[broken", encoding="utf-8")
-            prefs = Settings(root)
-            self.assertTrue(prefs.warning)
-            self.assertEqual(prefs.values, DEFAULTS)
-            with self.assertRaises(ValueError):
-                prefs.save({"spending": "Full"})
-            self.assertEqual(path.read_text(), "[broken")
-            prefs.save(reset=True)
-            self.assertFalse(Settings(root).warning)
+            path=Path(root)/"ultralite-settings.ini";path.write_text("[Preferences]\nwallet_base=12")
+            prefs=Settings(root)
+            self.assertFalse(prefs.warning);self.assertEqual(prefs.values,DEFAULTS)
+            prefs.save({"spending":"Full"})
+            self.assertEqual(path.read_text(),"[Preferences]\nwallet_base=12")
 
     def test_policy_wallet_and_rules(self):
         for policy in ("Minimal", "Optimal", "Full"):
@@ -54,7 +49,6 @@ class FoundationTests(unittest.TestCase):
         self.assertFalse(crew_transfer_allowed(False, 6, 7))
         self.assertTrue(crew_transfer_allowed(True, 6, 7))
         self.assertEqual(wallet_buffer(500000, 5, 25000, 9000), 670000)
-        self.assertEqual(sum(map(len, ROLES.values())), 10)
         text = str(rules(DEFAULTS | {"wallet_base": 9000, "gold_enabled": True}))
         self.assertIn("9,000", text)
         self.assertIn("Gold: On", text)

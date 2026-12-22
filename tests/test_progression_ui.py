@@ -21,7 +21,7 @@ class ProgressionUI(unittest.TestCase):
             def sync(stamp):
                 accounts.apply_report(report(A,stamp,"Alpha"),sections={"sync_quality":{"game_version":"2.4.2.2"}})
             sync(100)
-            accounts.save_progression(A,{"tank_id":17,"name":"Target A","subrole":"Passive Scout","status":"pending_route"},[],[])
+            accounts.save_progression(A,{"tank_id":17,"name":"Target A","official_role":"Scout","status":"pending_route"},[],[])
             w=Window(Settings(root,db),log,accounts)
             try:
                 w.reference_cache=SimpleNamespace(identity=lambda:"fixture",reference=SimpleNamespace(active={"game_version":"2.4.2.2"}))
@@ -46,12 +46,12 @@ class ProgressionUI(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             db=Database(root);log=setup_logging(root);accounts=Accounts(db,log)
             accounts.apply_report(report(A,100,"Alpha"))
-            target={"tank_id":17,"name":"Target A","subrole":"Passive Scout","status":"pending_route"}
+            target={"tank_id":17,"name":"Target A","official_role":"Scout","status":"pending_route"}
             accounts.save_progression(A,target,[],[{"text":"retained"}])
             w=Window(Settings(root,db),log,accounts)
             try:
                 w.reference_cache=SimpleNamespace(identity=lambda:"fixture",reference=SimpleNamespace(active={"game_version":"2.4.2.2"}))
-                step={"tank_id":17,"tank_name":"Target A","crew_source_tank_id":17,"kind":"research","description":"Research target","remaining_xp":123,"cost":{},"credit_cost":0,"wallet_buffer":500000,"subrole":"Passive Scout"}
+                step={"tank_id":17,"tank_name":"Target A","crew_source_tank_id":17,"kind":"research","description":"Research target","remaining_xp":123,"cost":{},"credit_cost":0,"wallet_buffer":500000,"official_role":"Scout"}
                 def calculate(state,settings):
                     return {"status":"active","steps":[step],"notes":[],"remaining_xp":123,"remaining_credits":0,"quality":"test","checklist":[],"limited":False}
                 w.route_service=SimpleNamespace(calculate=calculate)
@@ -82,7 +82,7 @@ class ProgressionUI(unittest.TestCase):
             def sync(account,stamp):
                 accounts.apply_report(report(account,stamp,"Pilot"),sections={"sync_quality":{"game_version":"2.4.2.2"}})
             sync(A,100)
-            target={"tank_id":17,"name":"Target A","subrole":"Passive Scout","status":"active"}
+            target={"tank_id":17,"name":"Target A","official_role":"Scout","status":"active"}
             step={"tank_id":17,"kind":"research","description":"Research target","credit_cost":0,"cost":{},"wallet_buffer":500000}
             accounts.save_progression(A,target,[step],[])
             w=Window(Settings(root,db),log,accounts)

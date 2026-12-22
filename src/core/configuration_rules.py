@@ -147,7 +147,7 @@ def configured_projection(attrs,items,mechanics,layout):
     is calibrated against raw vs calculated game parameters. Never claim
     server-exact stacking; special mechanisms use separate observed cycles.
     """
-    from .suitability import ballistic,heat_rate
+    from .module_facts import ballistic,heat_rate
     crew_bonus=0.;reload_factor=1.;reload_add=0.;clip_add=0.;power_add=0.;mass_add=0.;camo_perk=0.;ordinary=[];unknown=set()
     clip=mechanics.get('clip') or [];magazine=len(clip)==2 and type(clip[0]) is int and clip[0]>1
     mode=mechanics.get('mode','unknown' if mechanics.get('special') else 'magazine' if magazine else 'single')
@@ -177,7 +177,7 @@ def configured_projection(attrs,items,mechanics,layout):
             elif name=='vehicleEnginePower' and typ=='add' and v is not None:power_add+=v
             elif name in ('gunTraverse','turretTraverse','standardShellDamage','nonHEShellDamage','basicShellDamage'):
                 # Native signs and shell-specific modes must be reconciled before
-                # mapping to the generic scored primary-shell and arc attributes.
+                # mapping to the generic primary-shell and arc attributes.
                 unknown.add(name)
             elif mode=='heat' and name in ('temperatureGunCoolingDelay','temperatureGunCoolingPerSec','coolingPerSec') and v is not None:
                 heat_changed=True
@@ -291,7 +291,7 @@ def configured_projection(attrs,items,mechanics,layout):
             if weight and (mass_add or power_add or ratio!=1):details['turbo_power']=details['turbo_engine_power']/out['weight']
         for key in ('turbo_speeds','salvo_speeds'):
             if key in details:details[key]=[v+out[f]-attrs[f] for v,f in zip(details[key],('speed','reverse'))]
-        # Do not insert nested structures into scored numeric attributes.
+        # Do not insert nested structures into numeric attributes.
         for key,value in details.items():
             if numeric(value) is not None:out[key]=value
             elif isinstance(value,list):
@@ -306,29 +306,6 @@ def configured_projection(attrs,items,mechanics,layout):
     for f in ('still','moving','firecamo'):
         if numeric(out.get(f)) is not None:out[f]=min(100,max(0,out[f]))
     return out,sorted(unknown)
-
-def configured_merit(attrs,items,weights,mechanics,layout):
-    projected,_=configured_projection(attrs,items,mechanics,layout)
-    return relative_merit(attrs,projected,weights)
-
-def relative_merit(attrs,projected,weights):
-    total=0.
-    for field,w in weights.items():
-        if not w:continue
-        fs=('bloomm','bloomh','bloomt') if field=='bloom' else (field,)
-        vals=[(projected[f]-attrs[f])/abs(attrs[f]) for f in fs if numeric(attrs.get(f)) not in (None,0) and numeric(projected.get(f)) is not None]
-        if vals:total+=w*sum(vals)/len(vals)
-    return total
-
-
-def merit(attrs,items,weights):
-    projected,_=project(attrs,items);total=0.
-    for field,w in weights.items():
-        if not w:continue
-        fs=("bloomm","bloomh","bloomt") if field=="bloom" else (field,)
-        values=[(projected[f]-attrs[f])/abs(attrs[f]) for f in fs if numeric(attrs.get(f)) not in (None,0) and numeric(projected.get(f)) is not None]
-        if values:total+=w*sum(values)/len(values)
-    return total
 
 class FieldTrees:
     def __init__(self,definitions):
@@ -349,7 +326,7 @@ class FieldTrees:
     def price(self,name,tier):
         q=self.find(name,"/prices.xml")
         return currency(q.get("level_"+str(tier))) if q else None
-    def plan(self,vehicle,tree,weights,attrs):
+    def plan(self,vehicle,tree):
         tier=vehicle["tier"]
         if tier<6:return {"status":"not_applicable","steps":[],"effects":[],"xp":0,"credits":0,"slot":None}
         if not tree:return {"status":"unavailable","steps":[],"effects":[],"xp":None,"credits":None,"slot":None}
@@ -392,8 +369,8 @@ class FieldTrees:
                         ch=children(pair.get(side));m=self.find(ch.get("name"),"modifications.xml")
                         q=self.price(ch.get("price"),tier)
                         if m is None or q is None:unknown.append(name+" "+side);continue
-                        es=kpis(m);choices.append({"name":ch["name"],"label":m.get("locName"),"effects":es,"cost":q,"merit":merit(attrs,[{"effects":es,"source":"field","vehicle_class":vehicle.get("class")}],weights)})
-                row["choices"]=choices;row["choice"]=max(choices,key=lambda x:x["merit"]) if choices and max(x["merit"] for x in choices)>0 else None
+                        es=kpis(m);choices.append({"name":ch["name"],"label":m.get("locName"),"effects":es,"cost":q})
+                row["choices"]=choices;row["choice"]=None
                 if row["choice"]:
                     row["effects"]=row["choice"]["effects"]
                     for k,v in row["choice"]["cost"].items():totals[k]+=v

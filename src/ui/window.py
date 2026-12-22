@@ -9,16 +9,13 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFormLayout, 
     QHBoxLayout, QMainWindow, QPlainTextEdit, QPushButton, QRadioButton, QSpinBox, QMessageBox,
     QStackedWidget, QVBoxLayout, QWidget, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QProgressBar)
 
-from ..core.foundation import (DEFAULTS, MAX_NUMBER, POLICIES, ROLES, VERSION,
+from ..core.foundation import (DEFAULTS, MAX_NUMBER, POLICIES, VERSION,
                                 PRIORITY_SECONDS, GENERAL_SECONDS, rules)
-from ..core.playstyles import Profiles, DEFAULT_PROFILES, LABELS, key
-from ..core.suitability import Suitability
-from ..core.official_roles import CLASSES
+from ..core.official_roles import CLASSES, resolve
 from ..core.ranking import RankingSearch, candidates, role_options, vehicle_row, slug
 from ..core.statistics_cache import StatisticsCache
 from ..core.tomato_browser import PublicBrowser
 from ..core.tomato_dom import EvidenceUnavailable
-from ..core.configured import ConfiguredProvider
 from ..core.configuration import SetupService
 from ..core.progression import ProgressionService,RouteEvidence,write_checklist
 from ..core.progress import ProgressAdvice, current_tank, latest_objective, objective_text, brief_step
@@ -48,7 +45,6 @@ class Window(QMainWindow):
         self.updates=None
         self.controls = {}
         self.reference_cache = None
-        self.scorer = None
         self.setup_service = None
         self.setup_future = None
         self.setup_epoch = 0
@@ -62,8 +58,7 @@ class Window(QMainWindow):
         self.setup_timer = QTimer(self)
         self.setup_timer.setInterval(100)
         self.setup_timer.timeout.connect(self.finish_setup)
-        self.profile_store = Profiles(settings.db)
-        self.score_executor = ThreadPoolExecutor(max_workers=1)
+        self.service_executor = ThreadPoolExecutor(max_workers=1)
         self.route_service=None;self.route_future=None;self.route_token=None;self.route_job=None;self.route_epoch=0;self.route_failed_token=None
         self.route_timer=QTimer(self);self.route_timer.setInterval(100);self.route_timer.timeout.connect(self.finish_route)
         self.rank_search = None
@@ -71,11 +66,11 @@ class Window(QMainWindow):
         self.rank_browser = None
         self.rank_cache = None
         self.rank_close_pending = False
-        self.score_epoch = 0
-        self.score_timer = QTimer(self)
-        self.score_timer.setSingleShot(True)
-        self.score_timer.setInterval(0)
-        self.score_timer.timeout.connect(self.finish_calculation)
+        self.rank_epoch = 0
+        self.rank_timer = QTimer(self)
+        self.rank_timer.setSingleShot(True)
+        self.rank_timer.setInterval(0)
+        self.rank_timer.timeout.connect(self.finish_calculation)
         self.result_rows = []
         self.preview_account = None
         self.preview_generation = None
@@ -291,7 +286,7 @@ class Window(QMainWindow):
         if token is None or token==self.route_token or self.route_future is not None:return
         self.route_token=token;self.route_failed_token=None
         self.route_job=(token,state)
-        self.route_future=self.score_executor.submit(self.route_service.calculate,state,dict(self.settings.values))
+        self.route_future=self.service_executor.submit(self.route_service.calculate,state,dict(self.settings.values))
         self.route_timer.start()
         self.show_rechecking_advice()
         self.render_route(state)
@@ -362,7 +357,7 @@ class Window(QMainWindow):
         token=self.advice_identity(state)
         if token is None or token==self.advice_token or self.advice_future is not None:return
         self.advice_token=token;self.advice_job=(token,state)
-        self.advice_future=self.score_executor.submit(self.advice_service.calculate,state,dict(self.settings.values),list(self.perk_advice))
+        self.advice_future=self.service_executor.submit(self.advice_service.calculate,state,dict(self.settings.values),list(self.perk_advice))
         self.advice_timer.start()
 
     def finish_advice(self):
@@ -433,7 +428,7 @@ class Window(QMainWindow):
             self.next_objectives.setText("\n".join(brief_step(x) for x in rows[1:3]) or "No further confirmed steps.")
             grouped=[];last=None
             for index,r in enumerate(rows):
-                group=(r.get("tank_name","Unknown"),r.get("subrole"))
+                group=(r.get("tank_name","Unknown"),r.get("official_role"))
                 if group!=last:grouped.append("\n"+group[0]+(" • "+group[1] if group[1] else ""));last=group
                 grouped.append(("▶ Current: " if index==0 else "  • ")+brief_step(r))
             grouped+=meta.get("notes",[])
@@ -456,9 +451,8 @@ class Window(QMainWindow):
 
     def set_reference(self, cache, note):
         self.reference_cache = cache
-        self.scorer = Suitability(cache, ConfiguredProvider(cache)) if cache is not None and hasattr(cache,"identity") else None
-        self.setup_service = SetupService(cache,self.scorer) if self.scorer else None
-        self.route_service=ProgressionService(cache,self.scorer,self.setup_service) if self.scorer else None
+        self.setup_service = SetupService(cache) if cache is not None and hasattr(cache,"identity") else None
+        self.route_service=ProgressionService(cache,self.setup_service) if self.setup_service else None
         self.route_token=None;self.route_epoch+=1
         self.advice_service=ProgressAdvice(self.route_service) if self.route_service else None
         self.invalidate_advice()
@@ -652,7 +646,7 @@ class Window(QMainWindow):
         return self.result_rows[indexes[0].row()] if indexes and indexes[0].row()<len(self.result_rows) else None
 
     def invalidate_calculation(self):
-        self.score_epoch+=1
+        self.rank_epoch+=1
         if self.rank_search:self.rank_search.cancelled=True
         self.result_rows=[];self.preview_account=None;self.preview_generation=None
         self.result_table.setRowCount(0)
@@ -686,7 +680,7 @@ class Window(QMainWindow):
         self.invalidate_calculation()
         try:generation=self.rank_generation()
         except (ValueError,OSError,sqlite3.Error):return
-        self.pending_context=(self.score_epoch,self.rendered_account_key,generation)
+        self.pending_context=(self.rank_epoch,self.rendered_account_key,generation)
         if self.by_tank.isChecked():
             v=next((v for v in self.reference_vehicles if v["researchable"] and v["id"]==self.calc_tank.current_data()),None)
             if v:self.show_rank_results([vehicle_row(v)|{"status":"manual"}],"Manual selection — no statistics requested.",self.pending_context)
@@ -702,7 +696,7 @@ class Window(QMainWindow):
             self.calc_results.setText("Local statistics cache unavailable.");return
         self.rank_progress.setRange(0,len(vehicles));self.rank_progress.setValue(0);self.rank_progress.show()
         self.calc_results.setText(f"Retrieving statistics for {len(vehicles)} matching tanks. Cached entries are reused.")
-        self.update_calculator_controls();self.score_timer.start()
+        self.update_calculator_controls();self.rank_timer.start()
 
     def cancel_rank(self):
         if self.rank_search:
@@ -715,7 +709,7 @@ class Window(QMainWindow):
         self.rank_in_step=True
         try:
             if not search.done:search.step()
-            if token==self.score_epoch:
+            if token==self.rank_epoch:
                 self.rank_progress.setValue(search.index)
                 if not search.cancelled:self.calc_results.setText(f"Checked {search.index}/{len(search.vehicles)} tanks • {search.missing} missing • {search.stale} stale")
         except Exception:
@@ -723,13 +717,13 @@ class Window(QMainWindow):
             search.cancelled=True;search.failure=True
         finally:self.rank_in_step=False
         if not search.done:
-            self.score_timer.start();return
+            self.rank_timer.start();return
         self.rank_search=None
         if self.rank_browser is not None:
             self.rank_browser.close();self.rank_browser=None
         self.rank_progress.hide()
         try:
-            if token==self.score_epoch and generation==self.rank_generation():
+            if token==self.rank_epoch and generation==self.rank_generation():
                 if search.cancelled:self.calc_results.setText("Calculation unavailable; check the application log. Retrieved data remains cached." if getattr(search,"failure",False) else "Search cancelled. Retrieved data remains cached; calculate again to resume.")
                 else:
                     total=len(search.vehicles);fresh=total-search.stale-search.missing
@@ -766,12 +760,12 @@ class Window(QMainWindow):
         try:
             if self.preview_generation!=self.rank_generation():self.invalidate_calculation();return
         except (ValueError,OSError,sqlite3.Error):self.invalidate_calculation();return
-        epoch=self.score_epoch
+        epoch=self.rank_epoch
         text=f"Set {row['name']} as the active progression target for {state['username'] or 'this account'}? Existing route and advice will be replaced. The research route will be recalculated."
         if row["status"]=="stale" or "incomplete ranking" in self.calc_results.text():text+="\n\nRanking evidence is incomplete or stale."
         if QMessageBox.question(self,"Confirm progression target",text)!=QMessageBox.StandardButton.Yes:return
         try:
-            if epoch!=self.score_epoch or self.preview_generation!=self.rank_generation():return
+            if epoch!=self.rank_epoch or self.preview_generation!=self.rank_generation():return
             target={k:row[k] for k in ("name","vehicle_class","role","role_tag","role_status")}
             target.update(tank_id=row["id"],reference_generation=self.preview_generation,status="pending_route")
             if row["status"]!="manual":
@@ -780,62 +774,6 @@ class Window(QMainWindow):
             self.invalidate_advice();self.route_epoch+=1;self.render_account();self.refresh_connector_priority()
             self.statusBar().showMessage("Target saved; route generation pending.")
         except (ValueError,OSError,sqlite3.Error):self.statusBar().showMessage("Target not saved; account or reference changed.")
-
-    def load_profile_groups(self):
-        group=self.profile_group
-        group.blockSignals(True)
-        group.clear()
-        try:
-            self.profile_current=self.profile_store.get(key(self.profile_picker.currentText()))
-            group.addItems(list(self.profile_current["groups"]))
-            self.profile_message.setText("Saved profile weights. Each group must total 100%; save before switching groups.")
-        except (ValueError,KeyError,sqlite3.Error):
-            self.profile_current=None
-            self.profile_message.setText("Saved profile unreadable. Restore this profile to repair.")
-        group.blockSignals(False)
-        self.load_profile_fields()
-
-    def load_profile_fields(self):
-        while self.profile_fields.rowCount():self.profile_fields.removeRow(0)
-        self.profile_spins={}
-        if self.profile_current is not None:
-            fields=self.profile_current["groups"].get(self.profile_group.currentText(),{})
-            for name,value in fields.items():
-                spin=QSpinBox();spin.setRange(0,100);spin.setSuffix("%");spin.setValue(value)
-                spin.valueChanged.connect(lambda _:self.update_profile_total())
-                self.profile_fields.addRow(LABELS.get(name,name),spin)
-                self.profile_spins[name]=spin
-        self.update_profile_total()
-
-    def update_profile_total(self):
-        total=sum(s.value() for s in self.profile_spins.values())
-        self.profile_total.setText(f"Group total: {total}%")
-        self.profile_save.setEnabled(bool(self.profile_spins) and total==100)
-
-    def save_profile_group(self):
-        try:
-            profile=key(self.profile_picker.currentText())
-            groups=self.profile_store.get(profile)["groups"]
-            groups[self.profile_group.currentText()]={name:spin.value() for name,spin in self.profile_spins.items()}
-            self.profile_store.save(profile,groups)
-            self.invalidate_calculation()
-            self.route_epoch+=1;self.request_route(self.accounts.view() if self.accounts else None)
-            self.recalculate_setup()
-            self.profile_current=self.profile_store.get(profile)
-            self.profile_message.setText("Profile group saved.")
-        except (ValueError,KeyError,sqlite3.Error):self.profile_message.setText("Profile not saved. Check weights and storage.")
-
-    def reset_profile(self):
-        try:
-            self.profile_store.reset(key(self.profile_picker.currentText()))
-            self.invalidate_calculation();self.route_epoch+=1;self.request_route(self.accounts.view() if self.accounts else None);self.recalculate_setup();self.load_profile_groups()
-            self.profile_message.setText("Selected sub-role restored to agreed defaults.")
-        except (ValueError,KeyError,sqlite3.Error):self.profile_message.setText("Restore failed; stored weights retained.")
-
-    @staticmethod
-    def change_subroles(combo, role):
-        combo.clear()
-        combo.addItems(ROLES[role])
 
     def tank_setup(self):
         page, layout = scroll_page()
@@ -848,25 +786,17 @@ class Window(QMainWindow):
         self.garage_filter.setEnabled(False)
         self.garage_filter.toggled.connect(self.refresh_setup_tanks)
         form.addRow(self.garage_filter)
-        self.setup_role = choice(("Automatic", *ROLES))
-        self.setup_subrole = choice(("Automatic",))
-        def change(role):
-            self.setup_subrole.clear()
-            self.setup_subrole.addItems(("Automatic",) if role == "Automatic" else ROLES[role])
-        self.setup_role.currentTextChanged.connect(change)
-        form.addRow("Role", self.setup_role)
-        form.addRow("Sub-role", self.setup_subrole)
+        self.setup_role_info=label("Official role: —","muted")
+        form.addRow("Official role",self.setup_role_info)
         self.setup_mode = choice(("Best", "Available"))
         form.addRow("Setup mode", self.setup_mode)
         body.addLayout(form)
         self.configure = unavailable_button("Calculate setup")
         self.configure.clicked.connect(self.start_setup)
         self.setup_tank.selectionChanged.connect(lambda *_:self.invalidate_setup())
-        self.setup_role.currentTextChanged.connect(lambda *_:self.recalculate_setup())
-        self.setup_subrole.currentTextChanged.connect(lambda *_:self.recalculate_setup())
         self.setup_mode.currentTextChanged.connect(lambda *_:self.recalculate_setup())
         body.addWidget(self.configure)
-        body.addWidget(label("Best is an independent ideal preview. Available uses saved/live stock, prices and protected resources; no game changes are made.", "muted"))
+        body.addWidget(label("Reference and Available views retain observed configuration and affordability. Optional empirical recommendations are being implemented in Sections 03/04.", "muted"))
         layout.addWidget(box)
         box, body = panel("Configuration")
         self.setup_results = label("No setup calculated.", "muted")
@@ -883,6 +813,11 @@ class Window(QMainWindow):
         if not hasattr(self,"setup_results"):return
         self.setup_epoch+=1
         self.setup_last=None
+        v=next((v for v in self.reference_vehicles if v["id"]==self.setup_tank.current_data()),None)
+        try:
+            r=resolve(v) if v else None
+            self.setup_role_info.setText((r.role or r.vehicle_class) if r else "—")
+        except ValueError:self.setup_role_info.setText("Unavailable")
         self.setup_watch=[];self.setup_crew_watch=[];self.setup_roster_watch=False
         self.setup_results.setText("No setup calculated.")
         self.update_setup_controls()
@@ -896,7 +831,7 @@ class Window(QMainWindow):
     @staticmethod
     def crew_lines(plan,show_books=False):
         if not plan or not plan.get("members"):return ["Crew: documented seat layout unavailable"] if plan else []
-        lines=["Crew — "+plan["tank_name"]+" / "+plan["subrole"]+(" (live)" if plan.get("status")=="live" else " (cached or ideal preview)")]
+        lines=["Crew — "+plan["tank_name"]+" / "+plan["official_role"]+(" (live)" if plan.get("status")=="live" else " (cached or reference preview)"), "Perk recommendations await destination-tank statistics."]
         for member in plan["members"]:
             name=member["name"] or ("Recruit" if member["origin"]=="recruit" else "Unassigned / unverified")
             lines.append(f"Seat {member['slot']+1}: {member['role']} — {name} ({member['origin']})"+(" | retraining required" if member["retrain"] else ""))
@@ -916,23 +851,19 @@ class Window(QMainWindow):
         if not state or not self.setup_service or not hasattr(self.setup_service,"crew") or not state.get("progression") or state["progression"]["target"].get("status")=="completed":
             self.progress_crew_watch=[];self.crew_roster_watch=False;self.progress_crew_token=None;self.progress_crew_plan=None;self.perk_advice=[]
             return
-        progress=state["progression"];t=progress["target"];tid=t.get("tank_id");sub=t.get("subrole")
+        progress=state["progression"];t=progress["target"];tid=t.get("tank_id")
         route=progress.get("route") or []
-        # 02A factual targets do not store custom subroles. Existing route
-        # preparation still provides its temporary legacy setup choice.
-        if not sub:sub=next((r.get("subrole") for r in route if r.get("tank_id")==tid and r.get("subrole")),None)
-        if not tid or not sub:
+        if not tid:
             self.progress_crew_watch=[];self.crew_roster_watch=False;self.progress_crew_token=None;self.progress_crew_plan=None;self.perk_advice=[]
-            self.route_crew.setText("Waiting for target preparation route.")
             return
         source=next((x.get("crew_source_tank_id",x.get("tank_id")) for x in route if isinstance(x,dict) and type(x.get("crew_source_tank_id",x.get("tank_id"))) is int and x.get("crew_source_tank_id",x.get("tank_id"))!=tid),t.get("crew_source") or tid)
         try:
             e=RouteEvidence(state,self.reference_cache.reference.active["game_version"])
             current=current_tank(state,e)
             if e.owns(source) is not True and current is not None:source=current
-            token=(self.route_epoch,state["account_key"],tid,sub,t.get("crew_binding"),source,self.settings.values["crew_movement"],e.live,e.vehicle(source),e.vehicle(tid),e.section("priority_crew"),e.section("crew"),e.section("barracks"),e.section("other_resources"))
+            token=(self.route_epoch,state["account_key"],tid,t.get("role_tag"),t.get("crew_binding"),source,self.settings.values["crew_movement"],e.live,e.vehicle(source),e.vehicle(tid),e.section("priority_crew"),e.section("crew"),e.section("barracks"),e.section("other_resources"))
             if token!=self.progress_crew_token:
-                plan=self.setup_service.crew.plan(source,sub,state,self.settings.values,target=tid,target_subrole=sub,designated=t.get("crew_binding"),progression=True)
+                plan=self.setup_service.crew.plan(source,state,self.settings.values,target=tid,designated=t.get("crew_binding"),progression=True)
                 self.progress_crew_token=token;self.progress_crew_plan=plan
                 if e.live and (route or (e.vehicle(tid) or {}).get("inventory_id")) and plan.get("binding") and plan["binding"]!=t.get("crew_binding"):
                     self.accounts.save_crew_binding(state["account_key"],t,plan["binding"])
@@ -947,9 +878,9 @@ class Window(QMainWindow):
             source_members={c.get("crew_id") for c in (e.vehicle(source) or {}).get("crew_slots") or [] if isinstance(c,dict)}
             advice=[a for a in plan.get("advice",[]) if a["kind"]=="perk" and a.get("crew_id") in mounted|source_members]
             if current is not None and current!=tid:
-                role=next((r.get("subrole") for r in route if r.get("tank_id")==current and r.get("subrole")),None)
+                role=next((r.get("official_role") for r in route if r.get("tank_id")==current and r.get("official_role")),None)
                 if role and mounted-target_members:
-                    local=self.setup_service.crew.plan(current,role,state,self.settings.values)
+                    local=self.setup_service.crew.plan(current,state,self.settings.values)
                     advice.extend(a for a in local.get("advice",[]) if a["kind"]=="perk" and a.get("crew_id") in mounted-target_members)
                     self.progress_crew_watch=list(dict.fromkeys(self.progress_crew_watch+local.get("watch_ids",[])))
             self.perk_advice=advice if e.live else []
@@ -962,10 +893,10 @@ class Window(QMainWindow):
         if not self.setup_service:return None
         e=AccountEvidence(state,self.reference_cache.reference.active["game_version"])
         if self.setup_mode.currentText()=="Best":
-            # Best equipment ranking is account independent. Refresh only when
-            # actual crew evidence changes, not on ordinary wallet updates.
+            # Factual preview refreshes when mounted configuration or crew changes;
+            # wallet changes matter only in Available.
             v=e.vehicle(self.setup_tank.current_data()) or {}
-            return (e.live,v.get("crew_slots"),e.section("priority_crew"),e.section("crew"),e.section("barracks"))
+            return (e.live,v,e.section("priority_crew"),e.section("crew"),e.section("barracks"))
         return (e.live,e.resources(),e.vehicle(self.setup_tank.current_data()),e.section("depot"),
                 e.section("research"),e.section("priority_prices"),e.section("other_resources"),e.section("priority_crew"),e.section("crew"),e.section("barracks"),(state or {}).get("progression"))
 
@@ -980,8 +911,8 @@ class Window(QMainWindow):
         self.setup_last=self.setup_evidence(state)
         self.setup_job=(self.setup_epoch,self.setup_tank.current_data())
         self.setup_results.setText("Calculating documented setup and costs…")
-        self.setup_future=self.score_executor.submit(self.setup_service.calculate,self.setup_job[1],
-            self.setup_subrole.currentText(),self.setup_mode.currentText(),dict(self.settings.values),state)
+        self.setup_future=self.service_executor.submit(self.setup_service.calculate,self.setup_job[1],
+            self.setup_mode.currentText(),dict(self.settings.values),state)
         self.update_setup_controls()
         self.setup_timer.start()
 
@@ -995,15 +926,13 @@ class Window(QMainWindow):
         try:r=future.result()
         except (ValueError,KeyError,TypeError,sqlite3.Error,OSError):
             self.logger.warning("SETUP_CALCULATION_UNAVAILABLE",exc_info=True)
-            self.setup_results.setText("Setup unavailable for this tank or role; choose another role or check database.")
+            self.setup_results.setText("Setup unavailable for this tank; check the reference database.")
             return
         def coins(value):
             if value is None:return "unknown"
             return ", ".join(f"{v:,} { {'crystal':'bonds'}.get(k,k) }" for k,v in value.items()) or "0"
-        lines=[f"{r['tank']['name']} — {r['subrole']} ({r['mode']})",
-               f"Module preview: {r['score']:.1f}% | evidence coverage {r['coverage']:.0f}%",
-               (f"Modeled configuration preview (supported effects only): {r['projected_score']:.1f}%" if r.get("projected_score") is not None else "Configuration projection unavailable"),
-               "Historical stock fitting" if r["stock_fit"] else "Upgraded fitting: native component checks and vehicle filters; live fit not observed",
+        lines=[f"{r['tank']['name']} — {r['official_role']} ({r['mode']})",
+               "Published stock configuration" if r["stock_fit"] else "Observed mounted configuration",
                "Full-loadout credit buffer: "+("unknown" if r["buffer"] is None else f"{r['buffer']:,}")+" ("+r["buffer_quality"]+")"]
         if r["priced"]:
             p=r["priced"]
@@ -1024,7 +953,7 @@ class Window(QMainWindow):
                 lines.append(f"{category} — {item['name']} ×{item['count']}"+(f" | {cats} slot" if cats else ""))
         field=r.get("field_plan") or {}
         if field.get("status") not in (None,"not_applicable"):
-            lines.append("Field modifications — reference ideal plan; "+("verified existing unlocks and paid choices" if (r.get("field_budget") or {}).get("status")=="known_state" else "existing unlocks and paid choices unverified"))
+            lines.append("Field modifications — published reference, optional choices deferred; "+("verified existing unlocks and paid choices" if (r.get("field_budget") or {}).get("status")=="known_state" else "existing unlocks and paid choices unverified"))
             if field.get("tree"):lines.append("Game tree: "+field["tree"])
             if field.get("xp") is not None:lines.append(f"From zero: {field['xp']:,} XP + {field['credits']:,} credits (not included in current Available basket)")
             for step in field.get("steps",[]):
@@ -1045,7 +974,6 @@ class Window(QMainWindow):
         for slot,categories in r.get("slot_suggestions",[]):
             unlock=field.get("slot") or {}
             lines.append(f"Slot {slot+1}: candidate specialisation {', '.join(categories)} — field step {unlock.get('step','?')} ({coins(unlock.get('cost'))} XP unlock evidence, current state unknown)")
-        if r.get("unsupported_effects"):lines.append("Effects not included in modeled combined score: "+", ".join(r["unsupported_effects"]))
         if r.get("crew_budget"):
             cb=r["crew_budget"]
             lines.append("Crew training forecast: "+coins(cb["total"])+" ("+cb["status"]+")")
@@ -1055,16 +983,11 @@ class Window(QMainWindow):
                 lines.append("Loadout + crew forecast: "+coins(joint))
             for t in cb["rows"]:
                 lines.append("  "+t["name"]+" — "+coins({k:t["quote"][k] for k in ("credits","gold") if t["quote"][k]})+" ("+t["quote"]["quality"]+")")
-        if r.get("reference_crew") and self.setup_service:
-            perks=r.get("reference_perk_names",{})
-            lines.append("Ideal crew used in the projected score:")
-            for seat in r["reference_crew"]:
-                lines.append("  Seat "+str(seat["slot"]+1)+": "+", ".join(role+": "+", ".join(perks.get(i,i) for i in ids) for role,ids in seat["perks"].items()))
         if r.get("crew_plan"):
             lines.extend(self.crew_lines(r["crew_plan"],r["mode"]=="Available"))
             self.setup_crew_watch=r["crew_plan"].get("watch_ids",[]);self.setup_roster_watch=r["crew_plan"].get("watch_roster",False)
         lines.extend(r["notes"])
-        if not r["complete"]:lines.append("Partial setup: complete compatibility/loadout not established.")
+        if not r["complete"]:lines.append("Partial setup: evidence-based optional recommendations pending.")
         self.setup_results.setText("\n".join(lines))
         self.logger.info("SETUP_CALCULATED tank=%s mode=%s complete=%s",r["tank"]["id"],r["mode"],r["complete"])
         self.setup_watch=r["watch_ids"]
@@ -1147,23 +1070,8 @@ class Window(QMainWindow):
         self.app_restart=unavailable_button("Restart and install")
         for button in (self.app_check,self.app_install,self.app_restart):body.addWidget(button)
         layout.addWidget(box)
-        box, body = panel("Scoring profiles")
-        self.profile_picker=choice([p["name"] for p in DEFAULT_PROFILES.values()])
-        self.profile_group=QComboBox()
-        profile_form=QFormLayout()
-        profile_form.addRow("Sub-role",self.profile_picker)
-        profile_form.addRow("Weight group",self.profile_group)
-        body.addLayout(profile_form)
-        self.profile_fields=QFormLayout();body.addLayout(self.profile_fields)
-        self.profile_total=label("");body.addWidget(self.profile_total)
-        self.profile_message=label("","muted");body.addWidget(self.profile_message)
-        self.profile_save=QPushButton("Save weight group");body.addWidget(self.profile_save)
-        reset_profile=QPushButton("Restore selected sub-role defaults");body.addWidget(reset_profile)
-        self.profile_picker.currentTextChanged.connect(lambda _:self.load_profile_groups())
-        self.profile_group.currentTextChanged.connect(lambda _:self.load_profile_fields())
-        self.profile_save.clicked.connect(self.save_profile_group)
-        reset_profile.clicked.connect(self.reset_profile)
-        self.load_profile_groups()
+        box, body = panel("Statistics")
+        body.addWidget(label("Tomato.gg EU • Recent 30 days • 52–56% players. Retrieved on demand; local cache expires after 24 hours.", "muted"))
         layout.addWidget(box)
         box, body = panel("Rules")
         self.rules_view = QPlainTextEdit()
@@ -1243,9 +1151,9 @@ class Window(QMainWindow):
             self.settings.save(geometry=bytes(self.saveGeometry().toBase64()).decode("ascii"))
         except (OSError, ValueError, sqlite3.Error):
             self.logger.warning("WINDOW_STATE_NOT_SAVED")
-        self.score_timer.stop()
+        self.rank_timer.stop()
         self.setup_timer.stop()
         self.route_timer.stop()
         self.advice_timer.stop()
-        self.score_executor.shutdown(wait=False,cancel_futures=True)
+        self.service_executor.shutdown(wait=False,cancel_futures=True)
         super().closeEvent(event)

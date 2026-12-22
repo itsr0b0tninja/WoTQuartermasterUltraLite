@@ -84,7 +84,7 @@ class AccountTests(unittest.TestCase):
 
     def test_crew_binding_fenced_and_preserves_route(self):
         self.accounts.apply_report(report(A))
-        t={"tank_id":58961,"subrole":"Passive Scout"}
+        t={"tank_id":58961,"official_role":"Scout"}
         self.accounts.save_progression(A,t,[{"tank_id":1}],[{"advice":"keep"}])
         updated=self.accounts.save_crew_binding(A,t,{"0":123})
         self.assertEqual(updated["crew_binding"],{"0":123})
@@ -96,7 +96,7 @@ class AccountTests(unittest.TestCase):
 
     def test_route_fenced_and_preserves_advice(self):
         self.accounts.apply_report(report(A))
-        t={"tank_id":2,"subrole":"Active Scout","crew_binding":{"0":7}}
+        t={"tank_id":2,"role":"Scout","crew_binding":{"0":7}}
         self.accounts.save_progression(A,t,[],[{"advice":"keep"}])
         result={"status":"active","steps":[{"tank_id":1,"crew_source_tank_id":1}],"remaining_xp":100}
         updated=self.accounts.save_route(A,t,[],result)
@@ -171,14 +171,14 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM progression").fetchone()[0], 1)
         self.assertEqual(self.accounts.view()["progression"]["target"]["name"], "new")
 
-    def test_shared_preferences_and_migration(self):
+    def test_shared_preferences_and_fresh_install(self):
         path = Path(self.temp.name) / "ultralite-settings.ini"
         original = "[Preferences]\nspending=Full\nwallet_base=750000\ngold_enabled=true\n[Window]\ngeometry=saved\n"
         path.write_text(original, encoding="utf-8")
         prefs = Settings(self.temp.name, self.db)
-        self.assertEqual(prefs.values["spending"], "Full")
-        self.assertEqual(prefs.geometry, "saved")
-        self.assertTrue(prefs.values["gold_enabled"])
+        self.assertEqual(prefs.values["spending"], "Optimal")
+        self.assertEqual(prefs.geometry, "")
+        self.assertFalse(prefs.values["gold_enabled"])
         self.assertEqual(path.read_text(), original)
         self.accounts.apply_report(report())
         prefs.save({"wallet_base": 123})
@@ -198,12 +198,12 @@ class AccountTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db.path)) as conn, conn:
             self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 99)
 
-    def test_invalid_legacy_recovery_preserves_original(self):
+    def test_invalid_legacy_ignored_and_preserved(self):
         path = Path(self.temp.name) / "ultralite-settings.ini"
         path.write_text("[bad")
         prefs = Settings(self.temp.name, self.db)
-        self.assertTrue(prefs.warning)
-        self.assertIsNone(self.db.preferences()[0])
+        self.assertFalse(prefs.warning)
+        self.assertEqual(self.db.preferences()[0],DEFAULTS)
         prefs.save(reset=True)
         self.assertEqual(path.read_text(), "[bad")
         self.assertEqual(self.db.preferences()[0], DEFAULTS)

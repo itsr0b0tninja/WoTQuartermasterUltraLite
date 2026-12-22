@@ -35,21 +35,17 @@ class ReferenceStub:
 
 
 class ReferenceTests(unittest.TestCase):
-    def test_schema_one_migration_preserves_accounts_preferences(self):
+    def test_clean_schema_and_old_db_rejected_without_writes(self):
         with tempfile.TemporaryDirectory() as root:
-            path=Path(root)/"ultralite.sqlite3"
-            with closing(sqlite3.connect(path)) as conn, conn:
-                for statement in SCHEMA:conn.execute(statement)
-                conn.execute("PRAGMA user_version=1")
-                conn.execute("INSERT INTO accounts VALUES (?,?,?,?,?)",("eu-"+"a"*24,"eu","Alpha",100,101))
-                conn.execute("UPDATE app_state SET active_account=?,preferences=?,geometry=? WHERE singleton=1",
-                             ("eu-"+"a"*24,'{"wallet_base":123}',"geometry"))
             d=Database(root)
-            self.assertEqual(d.preferences(),({"wallet_base":123},"geometry"))
             with d.transaction(write=False) as conn:
-                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0],3)
-                self.assertEqual(conn.execute("SELECT username FROM accounts").fetchone()[0],"Alpha")
-                self.assertEqual(conn.execute("SELECT COUNT(*) FROM reference_cache").fetchone()[0],0)
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0],4)
+                tables={r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                self.assertEqual(tables,{"accounts","app_state","account_sections","progression","reference_generation","reference_cache"})
+            with d.transaction() as conn:conn.execute("PRAGMA user_version=3")
+            before=d.path.read_bytes()
+            with self.assertRaisesRegex(ValueError,"fresh v1.1.0"):Database(root)
+            self.assertEqual(d.path.read_bytes(),before)
 
     def test_manifest_and_bad_local_pack_rejection(self):
         with tempfile.TemporaryDirectory() as root:

@@ -1,20 +1,7 @@
-"""Suitability source adapted from Quartermaster src/core/suitability.py.
-Same matchup tiers, percentile, neutral missing-data coverage, exact attribute
-extraction and single coherent peer per vehicle. No account data participates.
-"""
-from __future__ import annotations
-import math, statistics, json, hashlib, threading
+"""Native module configuration observations and physical stat extraction; no ranking."""
+import math,json,hashlib,threading
 from collections import defaultdict
-from bisect import bisect_left,bisect_right
-from .playstyles import CATEGORIES, DEFAULT_PROFILES, Profiles, digest
 from .compatibility import records
-from .database import encode, decode
-
-MATCHMAKING={1:(1,2),2:(1,3),3:(2,4),4:(3,6),5:(4,7),6:(4,8),7:(5,9),8:(6,10),9:(7,11),10:(8,11),11:(9,11)}
-MIN_COVERAGE=75
-FORMULA_VERSION=2
-CANDIDATE_VERSION=4
-MODES=("Fully Configured","Upgraded")
 def obj(x):return x if isinstance(x,dict) else {}
 def seq(x):return x if isinstance(x,list) else []
 def number(x):return x if type(x) in (int,float) and math.isfinite(x) else None
@@ -67,90 +54,6 @@ def attributes(c,stuns=None,params=None):
     a['stun']=0 if has_stun is False else (lo+hi)/2 if has_stun is True and lo is not None and hi is not None and lo<=hi else None
     r,t=ballistic(shot.get('speed'),shot.get('gravity'),at(p.get('pitchLimits'),1));a['range']=r;a['travel']=neg(t)
     return a,casemate
-
-def percentile(values,x):
-    if x is None or not values:return None
-    l=bisect_left(values,x);r=bisect_right(values,x)
-    return 100*(1+l+0.5*(r-l))/(len(values)+2)
-
-def references(vehicles,candidates):
-    ref=defaultdict(list)
-    for i,c in candidates.items():
-        if c is None or i not in vehicles:continue
-        v=vehicles[i]
-        for f,x in c['attrs'].items():
-            if x is not None:ref[(v['level'],is_arty(v),f)].append(x)
-    for a in ref.values():a.sort()
-    return ref
-
-
-def score(v,c,ref,profile):
-    domain=is_arty(v)
-    if domain!=(profile["role"]=="Artillery Support"):return None
-    lo,hi=MATCHMAKING[v["level"]]
-    if v["level"]==4 and str(v["type"]).lower()=="heavytank":lo,hi=3,5
-    attrs=c["attrs"]
-    points={}
-    def component(f):
-        if f not in points:
-            x=attrs.get(f)
-            values=[percentile(ref.get((n,domain,f),()),x) for n in range(lo,hi+1)]
-            valid=[p for p in values if p is not None]
-            points[f]=sum(valid)/len(valid) if valid else None
-        return points[f]
-    def group(items):
-        observed_weight=total=den=0
-        for f,w in items.items():
-            if not w or f=="turret" and c["casemate"]:continue
-            if f=="bloom":
-                vs=[component(k) for k in ("bloomm","bloomh","bloomt")]
-                x=sum(vs)/3 if all(p is not None for p in vs) else None
-            else:x=component(f)
-            total+=w*(50 if x is None else x);den+=w
-            if x is not None:observed_weight+=w
-        return (total/den,100*observed_weight/den) if den else (50,0)
-    groups=profile["groups"]
-    if domain:
-        metrics={f:(group(groups["Mobility"]) if f=="mobility" else group({f:100})) for f in groups["Artillery"]}
-        ws=groups["Artillery"]
-    else:
-        metrics={name:group(groups[name]) for name in CATEGORIES}
-        ws=groups["Categories"]
-    return dict(score=sum(w*metrics[f][0] for f,w in ws.items())/100,
-                coverage=sum(w*metrics[f][1] for f,w in ws.items())/100,
-                categories={f:x[0] for f,x in metrics.items()},modules=c["modules"],
-                provisional=c.get("provisional",True),quality=c.get("quality","historical_preview"),configuration=c.get("configuration"))
-
-def best(v,options,ref,profile):
-    result=None
-    for c in options:
-        s=score(v,c,ref,profile)
-        if s is None or s["coverage"]<MIN_COVERAGE:continue
-        sort_key=(s["score"],s["coverage"],signature(c["modules"]) or ())
-        if result is None or sort_key>result[0]:result=(sort_key,s,c)
-    return (result[1],result[2]) if result else (None,None)
-
-def rank(vehicles,configs,profile):
-    """Unfiltered reference: stock seed -> one coherent peer per eligible vehicle
-    -> final ranking. User filters are applied only to the returned rows.
-    """
-    domain=profile["role"]=="Artillery Support"
-    peers={i:v for i,v in vehicles.items() if v.get("researchable") and is_arty(v)==domain}
-    stock={i:next((c for c in configs.get(i,[]) if c.get("stock")),None) for i in peers}
-    base=references(peers,stock)
-    if not base:return []
-    reps={i:best(v,configs.get(i,[]),base,profile)[1] for i,v in peers.items()}
-    ref=references(peers,reps)
-    if not ref:return []
-    results=[]
-    # Other catalogue tanks can be evaluated, but never vote in the F2P peer reference.
-    for i,v in vehicles.items():
-        if is_arty(v)!=domain:continue
-        potential,_=best(v,configs.get(i,[]),ref,profile)
-        if potential:
-            results.append(dict(id=i,name=v["userName"],tier=v["level"],nation=v["nation"],researchable=v["researchable"],
-                                role=profile["role"],subrole=profile["name"],**potential))
-    return sorted(results,key=lambda r:(-r["score"],-r["coverage"],r["id"]))
 
 def heat_rate(heat_per_round,cooling_per_second,delay,continuous_rate):
     """Garage-average heat-limited cycle, not burst or optimal stop/start DPM.
@@ -277,115 +180,23 @@ def load_candidates(pack,vehicles):
                                quality=r["legality"],native_row=r["native_row"],mechanics=mechanics))
     return dict(configs)
 
-class Suitability:
-    """Persistent generation- and profile-keyed caches; one worker per UI.
-    Configured projection is explicitly provisional unless a verified provider supplies exact results.
-    """
-    def __init__(self,cache,configured_provider=None):
-        self.cache=cache;self.db=cache.db;self.profiles=Profiles(self.db)
-        self.configured_provider=configured_provider
-        self._model=None
-        self._setup_refs={}
-        self._model_lock=threading.RLock();self._configured_lock=threading.RLock()
-    def generation(self):return self.cache.identity()
-    def available(self,mode):return mode=="Upgraded" or mode=="Fully Configured" and self.configured_provider is not None
+class ModuleFacts:
+    """Generation-scoped factual module preview cache, never a score."""
+    def __init__(self,cache):
+        self.cache=cache;self._model=None;self._lock=threading.RLock()
     def model(self):
-        with self._model_lock:return self._model_data()
-    def _model_data(self):
-        generation=self.generation();identity=encode([generation,CANDIDATE_VERSION])
-        if self._model and self._model[0]==identity:return self._model[1:]
-        with self.db.transaction(write=False) as conn:
-            self.cache._check(conn)
-            row=conn.execute("SELECT payload FROM suitability_candidates WHERE identity=?",(identity,)).fetchone()
-        vehicles={v["id"]:dict(userName=v["name"],level=v["tier"],type=v["class"],nation=v["nation"],researchable=v["researchable"]) for v in self.cache.vehicles() if type(v["tier"]) is int and 1<=v["tier"]<=11 and str(v["class"]).lower() in ("lighttank","mediumtank","heavytank","at-spg","spg")}
-        if row:configs={int(k):v for k,v in decode(row["payload"]).items()}
-        else:
-            with self.cache.reference.read() as pack:configs=load_candidates(pack,vehicles)
-            if not configs:raise ValueError("No historical configuration observations")
-            raw=encode(configs)
-            with self.db.transaction() as conn:
-                if self.cache._check(conn)!=generation:raise ValueError("Reference changed")
-                conn.execute("DELETE FROM suitability_candidates")
-                conn.execute("DELETE FROM suitability_scores")
-                conn.execute("INSERT INTO suitability_candidates VALUES (?,?)",(identity,raw))
-        self._model=(identity,vehicles,configs)
-        return vehicles,configs
-    def all_scores(self,profile_id,mode):
-        if mode=="Fully Configured":
-            with self._configured_lock:return self._all_scores(profile_id,mode)
-        return self._all_scores(profile_id,mode)
-    def _all_scores(self,profile_id,mode):
-        if not self.available(mode):raise ValueError("Fully Configured reference projection is unavailable. Choose Upgraded for module previews.")
-        p=self.profiles.get(profile_id);generation=self.generation()
-        provider_key=self.configured_provider.version if mode=="Fully Configured" else None
-        identity=encode([generation,CANDIDATE_VERSION,FORMULA_VERSION,digest(p),provider_key])
-        with self.db.transaction(write=False) as conn:
-            self.cache._check(conn)
-            row=conn.execute("SELECT payload FROM suitability_scores WHERE profile=? AND mode=? AND identity=?",(profile_id,mode,identity)).fetchone()
-        if row:return decode(row["payload"])
-        vehicles,configs=self.model()
-        if mode=="Fully Configured":
-            # Provider must supply fully configured coherent candidates and a
-            # representative seed per vehicle in that same calculation mode.
-            configs=self.configured_provider.candidates(vehicles,configs,p)
-            if not isinstance(configs,dict) or any(not isinstance(c.get("configuration"),dict) or
-                    not (c.get("quality")=="verified_full_configuration" and c.get("provisional") is False or
-                         c.get("quality")=="reference_configured_projection" and c.get("provisional") is True and
-                         c["configuration"].get("limitations") and c["configuration"].get("crew") is not None)
-                    for options in configs.values() for c in options):
-                raise ValueError("Unverified Fully Configured candidate")
-        result=rank(vehicles,configs,p)
-        with self.db.transaction() as conn:
-            if self.cache._check(conn)!=generation:raise ValueError("Reference changed")
-            stored=conn.execute("SELECT payload FROM scoring_profiles WHERE profile=?",(profile_id,)).fetchone()
-            from .playstyles import validate,defaults
-            current=validate(profile_id,decode(stored[0])) if stored else defaults(profile_id)
-            if digest(current)!=digest(p):raise ValueError("Profile changed during calculation")
-            conn.execute("INSERT OR REPLACE INTO suitability_scores VALUES (?,?,?,?)",(profile_id,mode,identity,encode(result)))
-        return result
-    def module_options(self,tank_id,profile_id):
-        """Reuse the same unfiltered peer methodology for alternative module
-        configurations. Cached by immutable reference generation/profile digest.
-        """
-        p=self.profiles.get(profile_id);generation=self.generation()
-        vehicles,configs=self.model();v=vehicles.get(tank_id)
-        if v is None or is_arty(v)!=(p["role"]=="Artillery Support"):return []
-        k=(generation,profile_id,digest(p))
-        if k not in self._setup_refs:
-            peers={i:r for i,r in vehicles.items() if r["researchable"] and is_arty(r)==is_arty(v)}
-            stock={i:next((c for c in configs.get(i,[]) if c.get("stock")),None) for i in peers}
-            base=references(peers,stock)
-            reps={i:best(r,configs.get(i,[]),base,p)[1] for i,r in peers.items()}
-            ref=references(peers,reps) if base else {}
-            self._setup_refs={key:value for key,value in self._setup_refs.items() if key[0]==generation and key[1]!=profile_id}
-            self._setup_refs[k]=ref
-        ref=self._setup_refs[k]
-        results=[]
-        for candidate in configs.get(tank_id,[]):
-            potential=score(v,candidate,ref,p)
-            if potential and potential["coverage"]>=MIN_COVERAGE:
-                results.append({**potential,"attrs":candidate["attrs"],"stock":candidate["stock"],"native_row":candidate.get("native_row"),"casemate":candidate["casemate"],"mechanics":candidate.get("mechanics",{})})
-        return sorted(results,key=lambda r:(-r["score"],-r["coverage"],signature(r["modules"]) or ()))
-
-    def setup_projector(self,tank_id,profile_id):
-        """Freeze peer set once per setup job, no SQLite queries per basket."""
-        p=self.profiles.get(profile_id);ref=self._setup_refs.get((self.generation(),profile_id,digest(p)))
-        vehicles,_=self.model();v=vehicles.get(tank_id)
-        def preview(option,attrs):
-            if ref is None or v is None:return None
-            r=score(v,{"attrs":attrs,"casemate":option["casemate"],"modules":option["modules"]},ref,p)
-            return r["score"] if r else None
-        return preview
-
-    def top(self,profile_id,mode,tiers,nation=None):
-        if not tiers or any(type(t) is not int or not 1<=t<=11 for t in tiers):raise ValueError("Select at least one tier")
-        return [r for r in self.all_scores(profile_id,mode) if r["researchable"] and r["tier"] in tiers and (nation in (None,"all") or r["nation"]==nation)][:5]
-    def optimal(self,tank_id,mode):
-        if not self.available(mode):raise ValueError("Fully Configured reference projection is unavailable. Choose Upgraded.")
-        vehicles,_=self.model();v=vehicles.get(tank_id)
-        if v is None:raise ValueError("Unknown tank")
-        options=[]
-        for k,p in DEFAULT_PROFILES.items():
-            if is_arty(v)!=(p["role"]=="Artillery Support"):continue
-            options.extend(r for r in self.all_scores(k,mode) if r["id"]==tank_id)
-        return max(options,key=lambda x:(x["score"],x["coverage"])) if options else None
+        with self._lock:
+            generation=self.cache.identity()
+            if self._model and self._model[0]==generation:return self._model[1:]
+            vehicles={v["id"]:v for v in self.cache.vehicles() if type(v["tier"]) is int and 1<=v["tier"]<=11}
+            saved=self.cache.get("module_observations_v1","all")
+            if saved is None:
+                with self.cache.reference.read() as pack:configs=load_candidates(pack,vehicles)
+                if not configs:raise ValueError("No historical configuration observations")
+                saved=self.cache.store_derived("module_observations_v1","all",{str(k):v for k,v in configs.items()},generation)
+            configs={int(k):v for k,v in saved.items()}
+            if self.cache.identity()!=generation:raise ValueError("Reference changed")
+            self._model=(generation,vehicles,configs)
+            return vehicles,configs
+    def options(self,tank):
+        return self.model()[1].get(tank,[])

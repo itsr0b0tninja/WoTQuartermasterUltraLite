@@ -122,7 +122,7 @@ class ProgressAdvice:
         vehicle=self.route.cache.get("vehicle",tid)
         if not vehicle:return result
         # Do not price speculative future modules; only the exact mounted gun.
-        supplies,buffer=self.route.supplies(tid,sig,e,settings,None)
+        supplies,buffer=self.route.supplies(tid,sig,e,settings)
         if buffer is None or not supplies:return result
         result["status"]="live"
         members=merged_members(e)

@@ -4,11 +4,11 @@ No game actions, no inferred prices, no crew identity across accounts.
 """
 from collections import defaultdict
 import base64, json, re
-from .suitability import obj,seq,number
+from .module_facts import obj,seq,number
 from .compatibility import records,observed,NATIONS
 from .configuration_rules import children,nodes,numeric
 from .affordability import AccountEvidence,precious_allowed
-from .playstyles import key
+from .official_roles import resolve
 
 ROLES={'commander':'Commander','gunner':'Gunner','driver':'Driver','radioman':'Radio operator','loader':'Loader'}
 def count(x):return x if type(x) is int and 0<=x<=10000 else None
@@ -69,26 +69,6 @@ def perk_slots(c):
     return out
 
 
-# Native values describe the perks. These mappings are advisory priorities, not
-# invented vehicle-stat effects: extra utility for relevant non-scoring benefits.
-UTILITY={
- 'repair':('hp',),'camouflage':('still','moving','firecamo'),'brotherhood':('dpm','view','aim','accuracy','power'),
- 'fireFighting':('hp',),'commander_tutor':('hp',),'commander_eagleEye':('view',),
- 'commander_enemyShotPredictor':('hp',),'commander_practical':('hp',),'commander_emergency':('dpm','aim'),
- 'commander_coordination':('aim',),'commander_holdLine':('dpm','hp'),'commander_staySharp':('view','dpm'),
- 'driver_virtuoso':('traverse',),'driver_smoothDriving':('bloom',),'driver_badRoadsKing':('terrain','power'),
- 'driver_rammingMaster':('hp','speed'),'driver_motorExpert':('speed','reverse'),
- 'driver_reliablePlacement':('hp',),'driver_suspensionRepair':('hp',),'driver_bulletproof':('hp',),
- 'gunner_sniper':('dpm','pen'),'gunner_smoothTurret':('bloom',),'gunner_rancorous':('view',),
- 'gunner_focus':('accuracy',),'gunner_quickAiming':('aim','guntraverse'),'gunner_armorer':('accuracy','pen','alpha'),
- 'gunner_pointBlast':('pen','explosion'),'gunner_loneWolf':('aim','accuracy'),
- 'loader_pedant':('hp',),'loader_desperado':('dpm',),'loader_intuition':('pen','dpm'),
- 'loader_perfectCharge':('velocity','travel'),'loader_ammunitionImprove':('pen','alpha'),
- 'loader_melee':('dpm',),'loader_magMastery':('dpm','burst'),'loader_secondChance':('dpm',),
- 'radioman_finder':('view',),'radioman_interference':('still','moving'),'radioman_signalInterception':('still','moving'),
- 'radioman_sideBySide':('dpm','aim'),'radioman_expert':('view','dpm'),'radioman_battleTempered':('hp',),
- 'radioman_threatSearch':('view',),
-}
 # UI description percent-per-level terms are captured in tankmen.xml. Only
 # ordinary direct mappings are projected, and conditional effects are excluded.
 DIRECT={'circularVisionRadius':('view',1),'vehicleCircularVisionRadius':('view',1),
@@ -96,11 +76,6 @@ DIRECT={'circularVisionRadius':('view',1),'vehicleCircularVisionRadius':('view',
         'vehicleGunAimSpeed':('aim',-1),'vehicleTurretRotationSpeed':('guntraverse',1),
         'shotDispersionAngle':('accuracy',1),'vehicleAllGroundRotationSpeed':('traverse',1),
         'turretRotationSpeed':('guntraverse',1),'aimingTime':('aim',1),'shellVelocity':('velocity',1)}
-def weights(profile):
-    g=profile['groups']
-    if 'Artillery' in g:return {**{k:v/100 for k,v in g['Artillery'].items()},**{k:v*g['Artillery']['mobility']/10000 for k,v in g['Mobility'].items()}}
-    return {f:g['Categories'][group]*w/10000 for group in g['Categories'] for f,w in g[group].items()}
-
 def layout_from(evidence):
     """Preserve repeated seats, and primary + every secondary role in XML order."""
     layouts=[]
@@ -182,19 +157,9 @@ class CrewReference:
         value=True if True in values else False if values and None not in values else None
         self.cache.store_derived('crew_magazine',tank,{'value':value},gen)
         return value
-    def ordered(self,role_key,profile,bonus=False,magazine=None):
-        p=self.catalogue()['perks'];w=weights(profile)
-        def rank(x):
-            fs=UTILITY.get(x['id'],())
-            merit=sum(w.get(f,0) for f in fs)
-            # Common perks, scouting and repair deserve group coordination;
-            # conditional perks are less reliable than persistent equivalents.
-            if x['id']=='brotherhood':merit+=.13
-            if x['id']=='repair':merit+=.08
-            if x['id']=='camouflage':merit+=.05
-            if x['kind']=='situational':merit*=.6
-            return (-merit,x['id'])
-        return sorted((x for x in p.values() if role_key in x['roles'] and (not bonus or x['kind']!='common') and not (x['id']=='loader_magMastery' and magazine is not True)),key=rank)
+    def eligible_perks(self,role_key,bonus=False,magazine=None):
+        """Unranked native choices for later evidence-based training."""
+        return sorted((p for p in self.catalogue()['perks'].values() if role_key in p['roles'] and (not bonus or p['kind']!='common') and not (p['id']=='loader_magMastery' and magazine is not True)),key=lambda p:p['id'])
 
 def merged_members(e):
     """Priority observations supersede older bounded roster, including absence."""
@@ -228,32 +193,21 @@ def trained_rows(member,role_key,bonus=False):
     rows=obj(member.get('bonus_skills')).get(role_key) if bonus else member.get('skills')
     return rows if isinstance(rows,list) else []
 
-def perk_plan(ref,seat,profile,member=None,active_seat=None,magazine=None):
-    """Retain observed selections (including off-plan perks); no silent resets.
-    The full ranked remainder is alternatives, limited by observed slot evidence.
-    """
+def perk_plan(ref,seat,member=None,active_seat=None,magazine=None):
+    """Show actual trained choices and slot evidence; defer new perk advice."""
     out=[]
     for r,bonus in [(seat['role'],False)]+[(r,True) for r in seat['secondary']]:
-        order=planned_perks(ref,r,profile,bonus,magazine)
-        current=trained_rows(member,r,bonus);selected={s.get('name') for s in current if isinstance(s,dict)}
+        current=trained_rows(member,r,bonus)
         slots=[s for s in perk_slots(member) if s['role']==role(r) and s['kind']==('Bonus' if bonus else 'Primary')] if member and (not bonus or active_seat and r in active_seat['secondary']) else []
         existing=[{'id':s['name'],'name':ref.catalogue()['perks'].get(s['name'],{}).get('name',s['name']),
                    'status':'Trained' if s.get('level')==100 else 'Training' if level(s.get('level')) is not None else 'Unknown','level':level(s.get('level'))} for s in current if isinstance(s,dict) and s.get('name')]
-        remain=[{'id':p['id'],'name':p['name'],'status':'Future','level':None} for p in order if p['id'] not in selected]
-        empty=[s for s in slots if s['key'] is None and s['status']=='Available to select']
-        for row in remain[:len(empty)]:row['status']='Available to select'
-        # Never present more selectable perks than reported slots; no assumed
-        # future cap. Display ranked alternatives separately if max is observed.
-        maximum=len([s for s in slots if s['status'] not in ('Further slots unknown','Unavailable','Slots unknown')]) if slots else None
-        limit=max(0,maximum-len(existing)) if maximum is not None and not any(s['status'] in ('Further slots unknown','Slots unknown','Unavailable') for s in slots) else None
-        cap=max(0,(3 if bonus else 6)-len(existing))
-        recommended=remain[:cap if limit is None else min(cap,limit)]
-        out.append({'role':r,'bonus':bonus,'selected':existing,'recommended':recommended,'alternatives':remain[len(recommended):],'slot_limit':limit})
+        out.append({'role':r,'bonus':bonus,'selected':existing,'recommended':[],'alternatives':[],
+                    'slots':slots,'recommendation_status':'awaiting_destination_statistics'})
     return out
 
 class CrewService:
-    def __init__(self,cache,profiles):self.cache=cache;self.profiles=profiles;self.ref=CrewReference(cache)
-    def plan(self,tank,subrole,state=None,settings=None,*,target=None,target_subrole=None,designated=None,progression=False):
+    def __init__(self,cache):self.cache=cache;self.ref=CrewReference(cache)
+    def plan(self,tank,state=None,settings=None,*,target=None,designated=None,progression=False):
         """For target planning tank is the explicit route source (not an unrelated
         selected garage tank). Assignment is one-to-one by verified primary role.
         """
@@ -262,7 +216,7 @@ class CrewService:
         if not destination or not source:return {'status':'unavailable','members':[],'watch_ids':[],'books':[],'advice':[]}
         layout=self.ref.layout(destination['id']);source_layout=self.ref.layout(tank)
         if not layout:return {'status':'layout_unavailable','members':[],'watch_ids':[],'books':[],'advice':[]}
-        profile=self.profiles.get(key(target_subrole or subrole));nation=NATIONS.index(destination['nation']) if destination['nation'] in NATIONS else None
+        official=resolve(destination);nation=NATIONS.index(destination['nation']) if destination['nation'] in NATIONS else None
         members=merged_members(e);dest_mount=assigned(e,destination['id'],layout,members)
         transfer=bool(settings.get('crew_movement',True) and source['tier']>=6 and destination['tier']>=6 and source['nation']==destination['nation'])
         source_mount=assigned(e,tank,source_layout,members) if transfer and source_layout and tank!=destination['id'] else {}
@@ -295,7 +249,7 @@ class CrewService:
             # Native qualification is vehicle-specific; never assume transfer free or
             # a role change. A wrong qualification requires a verified live quote.
             retrain=bool(m and type(m.get('native_vehicle_id')) is int and m['native_vehicle_id']!=dest_id)
-            pp=perk_plan(self.ref,seat,profile,m,active,magazine)
+            pp=perk_plan(self.ref,seat,m,active,magazine)
             row={'slot':idx,'role':primary,'secondary':seat['secondary'],'member_id':m['invID'] if m else None,
                  'name':m['fullUserName'] if m else None,'origin':origin,'retrain':retrain,'qualification':m.get('roleLevel') if m else None,
                  'next_skill_xp':m.get('next_skill_xp_cost') if m else None,'native_vehicle_id':m.get('native_vehicle_id') if m else None,'perks':pp}
@@ -324,7 +278,7 @@ class CrewService:
                             book_rows.append({**b,'stock':n,'crew_ids':[r['member_id']],'names':[r['name']],'status':'eligible candidate'})
                 elif all_qualified and any(g['recommended'] for r in rows for g in r['perks']):
                     book_rows.append({**b,'stock':n,'crew_ids':[r['member_id'] for r in rows],'names':[r['name'] for r in rows],'status':'eligible candidate'})
-        return {'status':'live' if e.live else 'cached_or_ideal','tank_id':dest_id,'tank_name':destination['name'],'subrole':profile['name'],'members':rows,'watch_ids':watch,'binding':binding,'books':book_rows,'advice':advice,'watch_roster':any(r['origin'] in ('recruit','unverified','barracks','designation_unverified') for r in rows),
+        return {'status':'live' if e.live else 'cached_or_ideal','tank_id':dest_id,'tank_name':destination['name'],'official_role':official.role or official.vehicle_class,'members':rows,'watch_ids':watch,'binding':binding,'books':book_rows,'advice':advice,'watch_roster':any(r['origin'] in ('recruit','unverified','barracks','designation_unverified') for r in rows),
                 'notes':['Crew movement restricted to tier VI+ and matching nation/primary qualification.','Training prices use native/live captured tables; options are advisory, qualification effects require in-game confirmation.','Book options share depot stock; alternatives are not simultaneous spending instructions.']}
 
 def perk_effects(p,avg):
@@ -358,44 +312,6 @@ def perk_effects(p,avg):
             effects.append({'name':name,'type':'mul','value':factor});used.add(name)
     if not effects:unknown.append(p['name'])
     return effects,unknown
-
-def planned_perks(ref,role_key,profile,bonus=False,magazine=False):
-    """Shared reference/target ordering: group priorities and native direct
-    scoring benefits, then established role-specific utility order."""
-    from .configuration_rules import MAP
-    w=weights(profile);cat=ref.catalogue()['perks']
-    common=['brotherhood']
-    if sum(w.get(k,0) for k in ('still','moving','firecamo'))>0:common.append('camouflage')
-    if w.get('hp',0)>0:common.append('repair')
-    priority=[] if bonus else [cat[i] for i in common if i in cat and role_key in cat[i]['roles']]
-    initial=ref.ordered(role_key,profile,bonus,magazine)
-    def direct(p):
-        effects,_=perk_effects(p,100)
-        value=sum(w.get(f,0) or (w.get('bloom',0)/3 if f.startswith('bloom') else 0)
-                  for e in effects for f in MAP.get(e['name'],((),False,0))[0])
-        if p['id']=='loader_magMastery':value+=w.get('dpm',0)
-        return value
-    ordered=sorted(initial,key=lambda p:-direct(p))
-    first={p['id'] for p in priority}
-    return priority+[p for p in ordered if p['id'] not in first and p['kind']!='common']+[p for p in ordered if p['id'] not in first and p['kind']=='common']
-
-def ideal_crew(ref,layout,profile,magazine=False):
-    """Reference crew, not a roster: six primary perks, three per secondary.
-    Select common perks consistently on every seat and average repeated roles.
-    """
-    if not layout:return None,[],['crew layout']
-    cat=ref.catalogue()['perks'];seats=[]
-    for seat in layout:
-        roles={}
-        for r,bonus in [(seat['role'],False)]+[(r,True) for r in seat['secondary']]:
-            roles[r]=[p['id'] for p in planned_perks(ref,r,profile,bonus,magazine)[:3 if bonus else 6]]
-        seats.append({'slot':seat['slot'],'role':seat['role'],'perks':roles})
-    effects=[];unknown=set()
-    for pid,p in cat.items():
-        relevant=[pid in seat['perks'].get(seat['role'],[]) if p['kind']=='common' else any(pid in seat['perks'][r] for r in seat['perks'] if r in p['roles']) for seat in seats if p['kind']=='common' or set(seat['perks'])&set(p['roles'])]
-        if not relevant or not any(relevant):continue
-        rows,missing=perk_effects(p,100*sum(relevant)/len(relevant));effects.extend(rows);unknown.update(missing)
-    return seats,[{'effects':effects,'crew_layout':layout}],sorted(unknown)
 
 def crew_projection(ref,tank,e):
     """Direct, unconditional model only, using actual selected skills and the

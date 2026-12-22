@@ -34,7 +34,7 @@ class CalculatorUI(unittest.TestCase):
         self.root.cleanup()
     def finish(self):
         while self.w.rank_search:
-            self.w.score_timer.stop();self.w.finish_calculation()
+            self.w.rank_timer.stop();self.w.finish_calculation()
     def test_rank_preview_and_confirm_any_of_ten(self):
         w=self.w;self.assertTrue(w.calculate.isEnabled());w.start_calculation();self.finish()
         self.assertEqual([r["id"] for r in w.result_rows],list(range(111,101,-1)))
@@ -93,9 +93,7 @@ class CalculatorUI(unittest.TestCase):
         self.accounts.apply_report(report(B,102,"Beta"));w.render_account();self.finish()
         self.assertEqual(self.calls,[100]);self.assertFalse(w.confirm_target.isEnabled())
         self.assertEqual(w.result_rows,[])
-    def test_weight_ui_still_intact_until_02B(self):
-        w=self.w;w.profile_group.setCurrentText("Concealment")
-        w.profile_spins["still"].setValue(70);self.assertFalse(w.profile_save.isEnabled())
-        w.profile_spins["moving"].setValue(25);self.assertTrue(w.profile_save.isEnabled());w.save_profile_group()
-        self.assertEqual(w.profile_store.get("passive_scout")["groups"]["Concealment"]["still"],70)
-        w.reset_profile();self.assertEqual(w.profile_store.get("passive_scout")["groups"]["Concealment"]["still"],75)
+    def test_no_weight_controls(self):
+        self.assertFalse(hasattr(self.w,"profile_store"))
+        self.assertFalse(hasattr(self.w,"profile_picker"))
+        self.assertFalse(hasattr(self.w,"setup_subrole"))

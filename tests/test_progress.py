@@ -33,7 +33,7 @@ class ProgressTests(unittest.TestCase):
         self.s,self.row,self.first=fixture()
         self.service=ProgressAdvice(SimpleNamespace(
             cache=SimpleNamespace(reference=SimpleNamespace(active={"game_version":PATCH}),get=lambda *a:{"name":"Current"}),
-            supplies=lambda tid,sig,e,settings,profile:([{"id":sig[-1]+100,"name":"Shell "+str(sig[-1]),"count":10,"category":"ammunition","base":{"credits":10},"shop":True}],600)))
+            supplies=lambda tid,sig,e,settings:([{"id":sig[-1]+100,"name":"Shell "+str(sig[-1]),"count":10,"category":"ammunition","base":{"credits":10},"shop":True}],600)))
     def test_objective_credit_xp_and_acquisition_progress(self):
         e=RouteEvidence(self.s,PATCH)
         text=objective_text(latest_objective(self.first,e,DEFAULTS))

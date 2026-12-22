@@ -21,7 +21,7 @@ class SetupUI(unittest.TestCase):
                 tank=dict(id=100,name="Test Tank",tier=6,nation="UK",researchable=True)
                 w.reference_cache=SimpleNamespace(reference=SimpleNamespace(active={"game_version":"test"}))
                 w.reference_vehicles=[tank]
-                result=dict(tank=tank,subrole="Passive Scout",mode="Best",score=80,coverage=90,
+                result=dict(tank=tank,official_role="Scout",mode="Best",
                             items=[],priced=None,buffer=500000,buffer_quality="estimate",stock_fit=True,complete=True,notes=[],watch_ids=[100])
                 w.setup_service=SimpleNamespace(calculate=lambda *args:result)
                 w.refresh_setup_tanks()

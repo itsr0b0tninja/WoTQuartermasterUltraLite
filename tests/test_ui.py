@@ -68,8 +68,8 @@ class UITests(unittest.TestCase):
         self.assertEqual(w.calc_role.currentText(), "All roles")
         w.by_tank.setChecked(True)
         self.assertEqual(w.calc_modes.currentIndex(), 1)
-        w.setup_role.setCurrentText("Frontline Fighter")
-        self.assertEqual(w.setup_subrole.itemText(1), "Defensive Fighter")
+        self.assertFalse(hasattr(w,"setup_subrole"))
+        self.assertEqual(w.setup_role_info.text(),"Official role: —")
 
     def test_search_dropdown(self):
         dropdown = SearchDropdown()

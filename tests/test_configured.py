@@ -3,14 +3,14 @@ import os, tempfile, unittest, time
 from pathlib import Path
 from unittest.mock import patch
 from src.core.configuration_rules import configured_projection,active_field_effects
-from src.core.configured import ConfiguredProvider
+from src.core.configuration import SetupReference
+from src.core.crew import CrewReference
 from src.core.configuration import compatible
 from src.core.crew import perk_effects
 from src.core.database import Database
 from src.core.compatibility import CompatibilityCache
 from src.core.reference import ReferenceDatabase,read_json
-from src.core.suitability import Suitability,signature
-from src.core.playstyles import DEFAULT_PROFILES
+from src.core.module_facts import ModuleFacts,signature
 from src.core.connector import validate_vehicle
 
 class CombinedTests(unittest.TestCase):
@@ -31,7 +31,7 @@ class CombinedTests(unittest.TestCase):
         a,_=configured_projection(attrs,[{"effects":[{"type":"mul","name":"magazineGunReloadSpeed","value":.975}]}],{"clip":[3,4],"reload":22,"special":False},[])
         self.assertAlmostEqual(a["dpm"],2400*30/(22*.975+8))
     def test_heat_descriptor_consistency_gate(self):
-        from src.core.suitability import cycle_metadata,heat_rate
+        from src.core.module_facts import cycle_metadata,heat_rate
         for gun,cooling in ((83492,10.9),(83236,10.0)):
             rate=heat_rate(11,cooling,2,200)
             p=dict(temperatureAvgDamagePerMinute=round(rate*105),temperatureReloadTime=rate,
@@ -56,21 +56,6 @@ class CombinedTests(unittest.TestCase):
         with self.assertRaises(ValueError):validate_vehicle(row)
         row["equipment_slots"][0]["index"]=0;row["field_modification_status"]["choices"]={"2":"wrong"}
         with self.assertRaises(ValueError):validate_vehicle(row)
-    def test_progression_mode_separates_role_cache(self):
-        from src.core.progression import ProgressionService
-        from src.core.playstyles import defaults
-        from types import SimpleNamespace
-        calls=[]
-        class Scorer:
-            profiles=SimpleNamespace(get=staticmethod(defaults))
-            def all_scores(self,p,mode):
-                calls.append((p,mode))
-                return [{"id":1,"score":90 if p=="passive_scout" and mode=="Fully Configured" or p=="active_scout" and mode=="Upgraded" else 20,"coverage":100,"subrole":p}]
-        service=ProgressionService(SimpleNamespace(identity=lambda:"fixture"),Scorer(),None)
-        self.assertEqual(service.optimal(1,"Upgraded")["subrole"],"active_scout")
-        self.assertEqual(service.optimal(1,"Fully Configured")["subrole"],"passive_scout")
-        self.assertEqual(len(calls),20)
-        service.optimal(1,"Fully Configured");self.assertEqual(len(calls),20)
     def test_crew_aim_speed_and_conditional(self):
         perk={"id":"gunner_quickAiming","kind":"main","name":"Quick Aim","kpi":[],"args":[{"paramName":"vehicleGunAimSpeed","situationalParam":False,"measureType":"percents","value":"0.00025"}]}
         r,_=perk_effects(perk,100);self.assertAlmostEqual(r[0]["value"],1.025)
@@ -143,20 +128,20 @@ class ConfiguredActualTests(unittest.TestCase):
         cls.tmp=tempfile.TemporaryDirectory();p=Path(os.environ["ULTRALITE_TEST_MANIFEST"]);m=read_json(p)
         ref=ReferenceDatabase(cls.tmp.name);ref.install_local(p.parent/m["name"],m)
         cls.cache=CompatibilityCache(Database(cls.tmp.name),ref);cls.cache.ensure()
-        cls.provider=ConfiguredProvider(cls.cache);cls.scorer=Suitability(cls.cache,cls.provider)
+        cls.ref=SetupReference(cls.cache);cls.crew=CrewReference(cls.cache);cls.facts=ModuleFacts(cls.cache)
     @classmethod
     def tearDownClass(cls):cls.tmp.cleanup()
     def test_manticore_native_equipment_crew_and_field_acceptance(self):
         """Release gate: native catalogue, not hand-normalised test inputs."""
         tank=58961
-        _,configs=self.scorer.model()
-        self.provider.prepare()
-        vehicle,compat,_,entries,_,layout,_=self.provider.context(tank)
+        _,configs=self.facts.model()
+        self.ref.catalogue()
+        vehicle=self.cache.get("vehicle",tank);compat,_,entries=self.ref.context(tank);layout=self.crew.layout(tank)
         base=next(c for c in configs[tank] if c['stock'])
         attrs,mechanics=base['attrs'],base['mechanics']
         self.assertAlmostEqual(attrs['view'],400)
         self.assertAlmostEqual(attrs['still'],20.52,places=2)
-        cat=self.provider.ref.catalogue()['items']
+        cat=self.ref.catalogue()['items']
         def equipment(name,predicate):
             fits={e['item_id'] for e in entries if e['category']=='equipment' and e['allowed']}
             rows=[x for x in cat['equipment'] if x['id'] in fits and name in x['name'].lower() and predicate(x)]
@@ -172,7 +157,7 @@ class ConfiguredActualTests(unittest.TestCase):
         self.assertEqual(ram['weight_kg'],200)
         self.assertEqual(exhaust['weight_kg'],100)
         food=next(x for x in cat['consumables'] if 'pudding and tea' in x['name'].lower())
-        perks=self.provider.crew.catalogue()['perks']
+        perks=self.crew.catalogue()['perks']
         bia={'effects':perk_effects(perks['brotherhood'],100)[0]}
         camo={'effects':perk_effects(perks['camouflage'],100)[0]}
         boosted={**optics,'slot_categories':['stealth']}
@@ -195,7 +180,7 @@ class ConfiguredActualTests(unittest.TestCase):
         check(fit+[camo],dict(still=36.77,firecamo=6.62))
         check(fit+[camo,exhaust],dict(still=42.77,firecamo=7.70))
         check(items,dict(view=475,dpm=2069,reload=11.31,still=45.21,firecamo=8.14,weight=12.7))
-        plan=self.provider.ref.field_plan(vehicle,compat,{},attrs)
+        plan=self.ref.field_plan(vehicle,compat)
         self.assertEqual(plan['status'],'reference_plan')
         pairs=[x for x in plan['steps'] if x['type']=='pair_modification']
         self.assertEqual(len(pairs),5)
@@ -214,8 +199,8 @@ class ConfiguredActualTests(unittest.TestCase):
         Whole-number DPM must match; other displayed decimals have one-last-
         digit tolerance for native precision and provisional crew coefficients.
         """
-        vehicles,configs=self.scorer.model();cat=self.provider.prepare()['items']
-        bia={'effects':perk_effects(self.provider.crew.catalogue()['perks']['brotherhood'],100)[0]}
+        vehicles,configs=self.facts.model();cat=self.ref.catalogue()['items']
+        bia={'effects':perk_effects(self.crew.catalogue()['perks']['brotherhood'],100)[0]}
         cases=[
           ('AMX 13 105','Strong Coffee',None,dict(dpm=2240,reload=25.89,magazine_1=2.73,magazine_2=3,rate=5.74,aim=-2.21,accuracy=-.38,guntraverse=43.81),dict(dpm=2364,reload=24.24,magazine_1=2.73,rate=6.06,aim=-2.06,accuracy=-.36,guntraverse=46.79)),
           ('Progetto M40 mod. 65','Spaghetti with Meat Sauce',None,dict(dpm=2253,auto_reload_0=15.3,auto_reload_1=13.4,auto_reload_2=11.5,auto_reload_3=9.6,magazine_0=49.86,magazine_1=2.5,magazine_2=4,aim=-2.11,accuracy=-.34,guntraverse=35.46),dict(dpm=2406,auto_reload_0=14.4,auto_reload_1=12.6,auto_reload_2=10.8,auto_reload_3=9,magazine_0=46.68,magazine_1=2.5,aim=-1.97,accuracy=-.31,guntraverse=37.87)),
@@ -235,8 +220,8 @@ class ConfiguredActualTests(unittest.TestCase):
                 with self.subTest(stat=k):
                     self.assertLessEqual(abs(rounded-value),0 if whole else .0100001,(k,out[k],value))
         for name,foodname,eqname,baseline,modified in cases:
-            tank=next(i for i,v in vehicles.items() if v['userName']==name)
-            vehicle,compat,_,entries,_,layout,_=self.provider.context(tank)
+            tank=next(i for i,v in vehicles.items() if v['name']==name)
+            vehicle=self.cache.get("vehicle",tank);compat,_,entries=self.ref.context(tank);layout=self.crew.layout(tank)
             base=next(c for c in configs[tank] if c['stock'])
             food=next(x for x in cat['consumables'] if x['name']==foodname)
             items=[bia,food]
@@ -250,7 +235,7 @@ class ConfiguredActualTests(unittest.TestCase):
                     self.assertFalse(any('cycle' in x for x in unknown),unknown)
                     check(out,expected)
                 if name=='Ares 90 C':
-                    plan=self.provider.ref.field_plan(vehicle,compat,{},base['attrs'])
+                    plan=self.ref.field_plan(vehicle,compat)
                     self.assertEqual(plan['status'],'reference_plan')
                     # Published descriptor values must match the native exact
                     # baseline rate, then native tree effects predict full research.
@@ -262,33 +247,14 @@ class ConfiguredActualTests(unittest.TestCase):
                         self.assertIsNone(missing['dpm'])
                         self.assertIn('heat cycle parameters unavailable',reason)
 
-    def test_all_ten_configuration_profiles_and_cache(self):
-        v,cs=self.scorer.model();cat={i["id"]:i for i in self.provider.prepare()["items"]["equipment"]}
-        for pid,profile in DEFAULT_PROFILES.items():
-            t=time.monotonic();rows=self.scorer.all_scores(pid,"Fully Configured")
-            expected=30 if profile["role"]=="Artillery Support" else 399
-            # Actual observed weighted-attribute coverage may exclude a row;
-            # provider must still cover the complete eligible peer catalogue.
-            self.assertGreaterEqual(len(rows),expected-3,(pid,len(rows)))
-            self.assertEqual(len(self.scorer.top(pid,"Fully Configured",set(range(1,12)))),5)
-            self.assertEqual(rows,sorted(rows,key=lambda r:(-r["score"],-r["coverage"],r["id"])))
-            for r in rows:
-                self.assertTrue(r["provisional"]);self.assertEqual(r["quality"],"reference_configured_projection")
-                fit=r["configuration"];self.assertTrue(fit["crew"]);self.assertTrue(fit["limitations"])
-                self.assertTrue(any(signature(c["modules"])==signature(r["modules"]) for c in cs[r["id"]]))
-                _,_,_,_,slots,layout,allowed=self.provider.context(r["id"])
-                self.assertEqual(len(fit["equipment"]),len(slots))
-                self.assertTrue(all(("equipment",i["slot"],i["id"]) in allowed for i in fit["equipment"]))
-                eq=[cat[i["id"]] for i in fit["equipment"]]
-                self.assertTrue(all(compatible(a,b) for i,a in enumerate(eq) for b in eq[i+1:]))
-                self.assertEqual(len(fit["crew"]),len(layout))
-                for member in fit["crew"]:
-                    self.assertTrue(all(len(p)<= (6 if role==member["role"] else 3) and len(set(p))==len(p) for role,p in member["perks"].items()))
-                self.assertTrue(all(("consumables",i["slot"],i["id"]) in allowed for i in fit["consumables"]))
-            top=rows[0];self.assertEqual(top,self.scorer.top(pid,"Fully Configured",{top["tier"]},top["nation"])[0])
-            print("configured",pid,len(rows),round(time.monotonic()-t,2),flush=True)
-        with patch.object(self.provider,"candidates",side_effect=AssertionError("cache miss")):
-            self.assertIsNotNone(self.scorer.optimal(58961,"Fully Configured"))
-        self.assertNotEqual(self.scorer.top("passive_scout","Fully Configured",{10}),self.scorer.top("passive_scout","Upgraded",{10}))
+    def test_factual_module_cache_and_identity(self):
+        vehicles,configs=self.facts.model()
+        self.assertEqual(sum(v["researchable"] for v in vehicles.values()),429)
+        for tid in (58961,7169,22305):
+            self.assertTrue(any(c["stock"] for c in configs[tid]))
+            self.assertTrue(all(signature(c["modules"]) for c in configs[tid]))
+            self.assertTrue(all("score" not in c for c in configs[tid]))
+        with patch("src.core.module_facts.load_candidates",side_effect=AssertionError("cache miss")):
+            self.assertEqual(ModuleFacts(self.cache).options(58961),configs[58961])
 
 if __name__=="__main__":unittest.main()

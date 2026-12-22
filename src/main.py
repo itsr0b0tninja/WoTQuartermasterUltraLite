@@ -114,9 +114,9 @@ def main(argv=None):
             code = app.exec()
         window.updates.close()
         # The updater's helper relies on the portable lock to protect SQLite
-        # and the active reference; await any outstanding score/route writers
+        # and the active reference; await any outstanding route/setup writers
         # before releasing that lock, even after the window has closed.
-        window.score_executor.shutdown(wait=True,cancel_futures=True)
+        window.service_executor.shutdown(wait=True,cancel_futures=True)
         logger.info("SHUTDOWN")
         return 1 if failure else code
     except (OSError, ValueError, sqlite3.Error) as exc:
