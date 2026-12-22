@@ -1,17 +1,23 @@
 """Five-tab Ultra Lite shell; service-backed actions stay disabled until implemented."""
 from datetime import datetime, timezone
+import time
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import QByteArray, Qt, QTimer
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFormLayout, QFrame,
     QHBoxLayout, QMainWindow, QPlainTextEdit, QPushButton, QRadioButton, QSpinBox, QMessageBox,
-    QStackedWidget, QVBoxLayout, QWidget)
+    QStackedWidget, QVBoxLayout, QWidget, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QProgressBar)
 
 from ..core.foundation import (DEFAULTS, MAX_NUMBER, POLICIES, ROLES, VERSION,
                                 PRIORITY_SECONDS, GENERAL_SECONDS, rules)
-from ..core.playstyles import Profiles, DEFAULT_PROFILES, LABELS, key, digest
+from ..core.playstyles import Profiles, DEFAULT_PROFILES, LABELS, key
 from ..core.suitability import Suitability
+from ..core.official_roles import CLASSES
+from ..core.ranking import RankingSearch, candidates, role_options, vehicle_row, slug
+from ..core.statistics_cache import StatisticsCache
+from ..core.tomato_browser import PublicBrowser
+from ..core.tomato_dom import EvidenceUnavailable
 from ..core.configured import ConfiguredProvider
 from ..core.configuration import SetupService
 from ..core.progression import ProgressionService,RouteEvidence,write_checklist
@@ -60,10 +66,15 @@ class Window(QMainWindow):
         self.score_executor = ThreadPoolExecutor(max_workers=1)
         self.route_service=None;self.route_future=None;self.route_token=None;self.route_job=None;self.route_epoch=0;self.route_failed_token=None
         self.route_timer=QTimer(self);self.route_timer.setInterval(100);self.route_timer.timeout.connect(self.finish_route)
-        self.score_future = None
+        self.rank_search = None
+        self.rank_in_step = False
+        self.rank_browser = None
+        self.rank_cache = None
+        self.rank_close_pending = False
         self.score_epoch = 0
         self.score_timer = QTimer(self)
-        self.score_timer.setInterval(100)
+        self.score_timer.setSingleShot(True)
+        self.score_timer.setInterval(0)
         self.score_timer.timeout.connect(self.finish_calculation)
         self.result_rows = []
         self.preview_account = None
@@ -456,12 +467,14 @@ class Window(QMainWindow):
         if cache is None:
             self.reference_status.setText(note)
             self.reference_vehicles = []
+            self.refresh_calc_roles()
             self.calc_tank.set_options([])
             self.calc_tank.setEnabled(False)
             self.nation.setEnabled(False)
             self.refresh_setup_tanks()
             return
         self.reference_vehicles = cache.vehicles()
+        self.refresh_calc_roles()
         candidates = [v for v in self.reference_vehicles if v["researchable"]]
         m = cache.reference.active
         if self.connector is not None:self.connector.expected_patch=m["game_version"]
@@ -566,171 +579,205 @@ class Window(QMainWindow):
     def calculator(self):
         page, layout = scroll_page()
         box, body = panel("Choose a progression target")
-        self.by_role = QRadioButton("Find a suitable tank by role")
+        self.by_role = QRadioButton("Rank tanks by official class and role")
         self.by_tank = QRadioButton("Choose a specific researchable tank")
         group = QButtonGroup(box)
-        group.addButton(self.by_role)
-        group.addButton(self.by_tank)
+        group.addButton(self.by_role);group.addButton(self.by_tank)
         self.by_role.setChecked(True)
-        body.addWidget(self.by_role)
-        body.addWidget(self.by_tank)
+        body.addWidget(self.by_role);body.addWidget(self.by_tank)
         self.calc_modes = QStackedWidget()
-        role_page = QWidget()
-        form = QFormLayout(role_page)
-        self.calc_role = choice(ROLES)
-        self.calc_subrole = choice(ROLES[self.calc_role.currentText()])
-        self.calc_role.currentTextChanged.connect(lambda role: self.change_subroles(self.calc_subrole, role))
-        form.addRow("Role", self.calc_role)
-        form.addRow("Sub-role", self.calc_subrole)
+        role_page = QWidget();form = QFormLayout(role_page)
+        self.calc_class = choice(CLASSES.values())
+        self.calc_role = QComboBox()
+        form.addRow("Class",self.calc_class);form.addRow("Official role",self.calc_role)
         self.nation = SearchDropdown("All nations")
-        self.nation.setEnabled(False)
-        form.addRow("Nation", self.nation)
-        tiers = QWidget()
-        tier_layout = QHBoxLayout(tiers)
-        tier_layout.setContentsMargins(0, 0, 0, 0)
-        self.tiers = {}
-        for i, name in enumerate(("I","II","III","IV","V","VI","VII","VIII","IX","X","XI"), 1):
-            checkbox = QCheckBox(name)
-            checkbox.setChecked(i >= 6)
-            self.tiers[i] = checkbox
-            tier_layout.addWidget(checkbox)
-        form.addRow("Tiers", tiers)
-        self.calc_config = choice(("Fully Configured", "Upgraded"))
-
-        self.calc_modes.addWidget(role_page)
-        tank_page = QWidget()
-        tank_form = QFormLayout(tank_page)
-        self.calc_tank = SearchDropdown("Tank database unavailable")
-        self.calc_tank.setEnabled(False)
-        tank_form.addRow("Tank", self.calc_tank)
-        self.calc_modes.addWidget(tank_page)
-        self.by_role.toggled.connect(lambda checked: self.calc_modes.setCurrentIndex(0 if checked else 1))
+        self.nation.setEnabled(False);form.addRow("Nation", self.nation)
+        tiers = QWidget();tier_layout = QHBoxLayout(tiers)
+        tier_layout.setContentsMargins(0,0,0,0);self.tiers = {}
+        for i,name in enumerate(("I","II","III","IV","V","VI","VII","VIII","IX","X","XI"),1):
+            check=QCheckBox(name);check.setChecked(i>=6);self.tiers[i]=check;tier_layout.addWidget(check)
+        form.addRow("Tiers",tiers);self.calc_modes.addWidget(role_page)
+        tank_page=QWidget();tank_form=QFormLayout(tank_page)
+        self.calc_tank=SearchDropdown("Tank database unavailable");self.calc_tank.setEnabled(False)
+        tank_form.addRow("Tank",self.calc_tank);self.calc_modes.addWidget(tank_page)
+        self.by_role.toggled.connect(lambda checked:self.calc_modes.setCurrentIndex(0 if checked else 1))
         body.addWidget(self.calc_modes)
-        mode_form=QFormLayout()
-        mode_form.addRow("Calculation mode",self.calc_config)
-        body.addLayout(mode_form)
-        self.calculate = unavailable_button("Calculate")
-        body.addWidget(self.calculate)
-        self.calc_note=label("Fully Configured uses reference-based equipment, crew and field projections.", "muted")
-        body.addWidget(self.calc_note)
-        layout.addWidget(box)
-        box, body = panel("Results")
-        self.calc_results = label("No calculation yet.", "muted")
-        body.addWidget(self.calc_results)
-        self.result_select=SearchDropdown("Select a result")
-        self.result_select.setEnabled(False)
-        self.result_select.selectionChanged.connect(lambda _:self.update_calculator_controls())
-        body.addWidget(self.result_select)
-        self.confirm_target = unavailable_button("Confirm selected target")
-        body.addWidget(self.confirm_target)
+        actions=QHBoxLayout()
+        self.calculate=unavailable_button("Calculate");self.cancel_calculation=unavailable_button("Cancel")
+        actions.addWidget(self.calculate);actions.addWidget(self.cancel_calculation);body.addLayout(actions)
+        self.calc_note=label("Tomato.gg • EU • Recent 30 days • 52–56% players • 24-hour cache", "muted")
+        body.addWidget(self.calc_note);layout.addWidget(box)
+        box,body=panel("Results")
+        self.calc_results=label("No calculation yet.","muted");body.addWidget(self.calc_results)
+        self.rank_progress=QProgressBar();self.rank_progress.hide();body.addWidget(self.rank_progress)
+        self.result_table=QTableWidget(0,8)
+        self.result_table.setHorizontalHeaderLabels(("Rank","Tank","Tier / nation","Official role","Differential","Cohort players / battles","EU 30d battles (all)","Cache"))
+        self.result_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.result_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.result_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.result_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.result_table.horizontalHeader().setStretchLastSection(True)
+        self.result_table.verticalHeader().hide()
+        self.result_table.setMinimumHeight(240)
+        self.result_table.itemSelectionChanged.connect(self.update_calculator_controls)
+        body.addWidget(self.result_table)
+        self.confirm_target=unavailable_button("Confirm selected target");body.addWidget(self.confirm_target)
         self.calculate.clicked.connect(self.start_calculation)
+        self.cancel_calculation.clicked.connect(self.cancel_rank)
         self.confirm_target.clicked.connect(self.confirm_calculation_target)
-        for signal in (self.by_role.toggled,self.calc_role.currentTextChanged,self.calc_subrole.currentTextChanged,
-                       self.nation.selectionChanged,self.calc_config.currentTextChanged):
+        self.calc_class.currentTextChanged.connect(self.refresh_calc_roles)
+        for signal in (self.by_role.toggled,self.calc_class.currentTextChanged,self.calc_role.currentIndexChanged,self.nation.selectionChanged):
             signal.connect(lambda *_:self.invalidate_calculation())
         for check in self.tiers.values():check.toggled.connect(lambda _:self.invalidate_calculation())
         self.calc_tank.selectionChanged.connect(self.direct_tank_selected)
-        layout.addWidget(box)
-        layout.addStretch()
+        self.refresh_calc_roles()
+        layout.addWidget(box);layout.addStretch()
         return page
+
+    def refresh_calc_roles(self,*_):
+        old=self.calc_role.currentData()
+        self.calc_role.blockSignals(True);self.calc_role.clear()
+        for name,tag in role_options(self.reference_vehicles,self.calc_class.currentText()):
+            self.calc_role.addItem(name,tag)
+        self.calc_role.setCurrentIndex(max(0,self.calc_role.findData(old)))
+        self.calc_role.blockSignals(False)
+
+    def rank_generation(self):
+        if self.reference_cache is None or not hasattr(self.reference_cache,"identity"):
+            raise ValueError("Verified reference database unavailable")
+        return self.reference_cache.identity()
+
+    def selected_rank_row(self):
+        indexes=self.result_table.selectionModel().selectedRows()
+        return self.result_rows[indexes[0].row()] if indexes and indexes[0].row()<len(self.result_rows) else None
 
     def invalidate_calculation(self):
         self.score_epoch+=1
-        self.result_rows=[]
-        self.preview_account=None
-        self.preview_generation=None
-        self.result_select.set_options([])
-        self.result_select.set_current_data(None)
-        self.result_select.setEnabled(False)
+        if self.rank_search:self.rank_search.cancelled=True
+        self.result_rows=[];self.preview_account=None;self.preview_generation=None
+        self.result_table.setRowCount(0)
         self.calc_results.setText("No calculation yet.")
-        self.update_calculator_controls()
+        self.rank_progress.hide();self.update_calculator_controls()
 
     def update_calculator_controls(self):
         if not hasattr(self,"calculate"):return
-        mode=self.calc_config.currentText()
-        ready=self.scorer is not None and self.scorer.available(mode)
-        busy=self.score_future is not None
-        self.calculate.setEnabled(ready and not busy and (any(c.isChecked() for c in self.tiers.values()) if self.by_role.isChecked() else self.calc_tank.current_data() is not None))
-        self.calc_note.setText("Historical module previews; load compatibility and incomplete attributes may be unverified." if mode=="Upgraded" else "Fully Configured: coherent reference setup estimates; conditional effects, special gun mechanics and live exact stacking may be unverified.")
-        self.confirm_target.setEnabled(bool(self.result_rows and self.preview_account and self.result_select.current_data() is not None and self.preview_account==self.rendered_account_key and not busy))
+        try:ready=bool(self.rank_generation())
+        except (ValueError,OSError,sqlite3.Error):ready=False
+        busy=self.rank_search is not None
+        valid=any(c.isChecked() for c in self.tiers.values()) if self.by_role.isChecked() else self.calc_tank.current_data() is not None
+        self.calculate.setEnabled(ready and not busy and valid)
+        self.cancel_calculation.setEnabled(busy and not self.rank_search.cancelled)
+        self.confirm_target.setEnabled(bool(self.preview_account and self.selected_rank_row() is not None and self.preview_account==self.rendered_account_key and not busy and ready))
 
-    def direct_tank_selected(self, _):
+    def direct_tank_selected(self,_):
         self.invalidate_calculation()
         if self.by_tank.isChecked() and self.calculate.isEnabled():self.start_calculation()
+
+    def fetch_rank(self,vehicle,kind):
+        # WebEngine is main-thread-only; its nested event loop keeps Qt responsive.
+        if self.rank_search.cancelled:raise EvidenceUnavailable("Cancelled")
+        try:
+            if self.rank_browser is None:self.rank_browser=PublicBrowser()
+            return self.rank_browser.read(vehicle["id"],slug(vehicle),kind,cancelled=lambda:self.rank_search.cancelled)
+        except (ImportError,RuntimeError) as e:raise EvidenceUnavailable("Browser transport unavailable") from e
 
     def start_calculation(self):
         if not self.calculate.isEnabled():return
         self.invalidate_calculation()
-        token=self.score_epoch
-        mode=self.calc_config.currentText()
-        scorer=self.scorer
-        try:self.pending_context=(token,self.rendered_account_key,scorer.generation(),mode)
-        except (ValueError,OSError):
-            self.calc_results.setText("Verified reference database unavailable.")
+        try:generation=self.rank_generation()
+        except (ValueError,OSError,sqlite3.Error):return
+        self.pending_context=(self.score_epoch,self.rendered_account_key,generation)
+        if self.by_tank.isChecked():
+            v=next((v for v in self.reference_vehicles if v["researchable"] and v["id"]==self.calc_tank.current_data()),None)
+            if v:self.show_rank_results([vehicle_row(v)|{"status":"manual"}],"Manual selection — no statistics requested.",self.pending_context)
             return
-        if self.by_role.isChecked():
-            profile=key(self.calc_subrole.currentText())
-            tiers={t for t,c in self.tiers.items() if c.isChecked()}
-            nation=self.nation.current_data()
-            self.score_future=self.score_executor.submit(scorer.top,profile,mode,tiers,nation)
-        else:
-            tank=self.calc_tank.current_data()
-            def single():
-                result=scorer.optimal(tank,mode)
-                return [result] if result else []
-            self.score_future=self.score_executor.submit(single)
-        self.calc_results.setText("Calculating matchmaking-relative suitability…")
-        self.update_calculator_controls()
-        self.score_timer.start()
+        tiers={t for t,c in self.tiers.items() if c.isChecked()}
+        vehicles=candidates(self.reference_vehicles,self.calc_class.currentText(),self.calc_role.currentData(),self.nation.current_data(),tiers)
+        if not vehicles:
+            self.calc_results.setText("No eligible tanks match these filters.");return
+        try:
+            if self.rank_cache is None:self.rank_cache=StatisticsCache(self.settings.root)
+            self.rank_search=RankingSearch(vehicles,self.rank_cache,self.fetch_rank)
+        except (ValueError,OSError,sqlite3.Error):
+            self.calc_results.setText("Local statistics cache unavailable.");return
+        self.rank_progress.setRange(0,len(vehicles));self.rank_progress.setValue(0);self.rank_progress.show()
+        self.calc_results.setText(f"Retrieving statistics for {len(vehicles)} matching tanks. Cached entries are reused.")
+        self.update_calculator_controls();self.score_timer.start()
+
+    def cancel_rank(self):
+        if self.rank_search:
+            self.rank_search.cancelled=True;self.calc_results.setText("Cancelling search…");self.update_calculator_controls()
 
     def finish_calculation(self):
-        if self.score_future is None or not self.score_future.done():return
-        self.score_timer.stop()
-        future=self.score_future;self.score_future=None
-        token,account,generation,mode=self.pending_context
+        search=self.rank_search
+        if search is None or self.rank_in_step:return
+        token,account,generation=self.pending_context
+        self.rank_in_step=True
         try:
-            rows=future.result()
-            if token!=self.score_epoch or self.scorer is None or generation!=self.scorer.generation():return
-            self.result_rows=rows
-            self.preview_account=account
-            self.preview_generation=generation
-            self.preview_mode=mode
-            self.calc_results.setText("\n".join(f"{i+1}. {r['name']} · Tier {r['tier']} · {r['nation'] or 'Unknown'} — {r['score']:.2f}/100 · {r['subrole']} · {r['coverage']:.0f}% coverage"+(" (provisional)" if r["provisional"] else "") for i,r in enumerate(rows)) if rows else "No eligible tanks with sufficient observed attributes.")
-            self.result_select.set_options([(f"{r['name']} — {r['score']:.2f}",r["id"]) for r in rows])
-            self.result_select.setEnabled(bool(rows))
-            if len(rows)==1:self.result_select.set_current_data(rows[0]["id"])
+            if not search.done:search.step()
+            if token==self.score_epoch:
+                self.rank_progress.setValue(search.index)
+                if not search.cancelled:self.calc_results.setText(f"Checked {search.index}/{len(search.vehicles)} tanks • {search.missing} missing • {search.stale} stale")
         except Exception:
-            self.logger.warning("SUITABILITY_CALCULATION_FAILED",exc_info=True)
-            if token==self.score_epoch:self.calc_results.setText("Calculation unavailable. Check the shared database and profile weights.")
+            self.logger.warning("EMPIRICAL_RANKING_FAILED",exc_info=True)
+            search.cancelled=True;search.failure=True
+        finally:self.rank_in_step=False
+        if not search.done:
+            self.score_timer.start();return
+        self.rank_search=None
+        if self.rank_browser is not None:
+            self.rank_browser.close();self.rank_browser=None
+        self.rank_progress.hide()
+        try:
+            if token==self.score_epoch and generation==self.rank_generation():
+                if search.cancelled:self.calc_results.setText("Calculation unavailable; check the application log. Retrieved data remains cached." if getattr(search,"failure",False) else "Search cancelled. Retrieved data remains cached; calculate again to resume.")
+                else:
+                    total=len(search.vehicles);fresh=total-search.stale-search.missing
+                    message=f"{fresh}/{total} current • {search.stale} stale • {search.missing} missing"
+                    if search.stale or search.missing:message+=" — incomplete ranking; not a fully current top 10."
+                    if search.source_error:message+=" Source unavailable; remaining cached data retained."
+                    self.show_rank_results(search.top(),message,self.pending_context)
+        except (ValueError,OSError,sqlite3.Error):self.invalidate_calculation()
         finally:self.update_calculator_controls()
+        if self.rank_close_pending:QTimer.singleShot(0,self.close)
+
+    def show_rank_results(self,rows,message,context):
+        self.result_rows=rows;self.preview_account=context[1];self.preview_generation=context[2]
+        self.calc_results.setText(message if rows else message+" No measured results available.")
+        table=self.result_table;table.setRowCount(len(rows));table.clearSelection()
+        def number(n):return f"{n:,}" if n is not None else "—"
+        for i,r in enumerate(rows):
+            status=r["status"];manual=status=="manual"
+            role=r["role"] or ("Class only" if r["role_status"]=="class-only" else "Unavailable")
+            age=max(0,int((time.time()-r["retrieved_at"])/3600)) if r.get("retrieved_at") is not None else None
+            values=("—" if manual else str(i+1),r["name"],f"{r['tier']} / {r['nation']}",role,
+                "—" if manual else f"{r['differential_pp']:+.2f} pp",
+                number(r.get("cohort_players"))+" / "+number(r.get("cohort_battles")),
+                number(r.get("overall_battles")), "Not requested" if manual else f"{status.capitalize()} • {age}h" if age is not None else status)
+            for j,value in enumerate(values):
+                item=QTableWidgetItem(value);table.setItem(i,j,item)
+        if len(rows)==1:table.selectRow(0)
+        self.update_calculator_controls()
 
     def confirm_calculation_target(self):
         if not self.confirm_target.isEnabled() or self.accounts is None:return
-        row=next((r for r in self.result_rows if r["id"]==self.result_select.current_data()),None)
-        if row is None:return
-        state=self.accounts.view()
-        account=self.preview_account
-        if not state or state["account_key"]!=account:return
+        row=self.selected_rank_row();state=self.accounts.view();account=self.preview_account
+        if row is None or not state or state["account_key"]!=account:return
         try:
-            if self.preview_generation!=self.scorer.generation():self.invalidate_calculation();return
-        except (ValueError,OSError):
-            self.invalidate_calculation();return
+            if self.preview_generation!=self.rank_generation():self.invalidate_calculation();return
+        except (ValueError,OSError,sqlite3.Error):self.invalidate_calculation();return
         epoch=self.score_epoch
         text=f"Set {row['name']} as the active progression target for {state['username'] or 'this account'}? Existing route and advice will be replaced. The research route will be recalculated."
-        if row.get("quality")=="reference_configured_projection":text+="\n\nThis is a provisional reference projection, not a verified live configuration."
+        if row["status"]=="stale" or "incomplete ranking" in self.calc_results.text():text+="\n\nRanking evidence is incomplete or stale."
         if QMessageBox.question(self,"Confirm progression target",text)!=QMessageBox.StandardButton.Yes:return
-        # The Accounts transaction checks the selected identity again.
         try:
-            if epoch!=self.score_epoch or self.scorer is None or self.preview_generation!=self.scorer.generation():return
-            target={"tank_id":row["id"],"name":row["name"],"role":row["role"],"subrole":row["subrole"],
-                    "score":row["score"],"coverage":row["coverage"],"provisional":row["provisional"],
-                    "mode":self.preview_mode,"reference_generation":self.preview_generation,
-                    "profile_digest":digest(self.profile_store.get(key(row["subrole"]))),"status":"pending_route"}
+            if epoch!=self.score_epoch or self.preview_generation!=self.rank_generation():return
+            target={k:row[k] for k in ("name","vehicle_class","role","role_tag","role_status")}
+            target.update(tank_id=row["id"],reference_generation=self.preview_generation,status="pending_route")
+            if row["status"]!="manual":
+                target["ranking"]={k:row[k] for k in ("differential_pp","retrieved_at","status","source_url")}
             self.accounts.save_progression(account,target,[],[])
-            self.invalidate_advice()
-            self.route_epoch+=1
-            self.render_account()
-            self.refresh_connector_priority()
+            self.invalidate_advice();self.route_epoch+=1;self.render_account();self.refresh_connector_priority()
             self.statusBar().showMessage("Target saved; route generation pending.")
         except (ValueError,OSError,sqlite3.Error):self.statusBar().showMessage("Target not saved; account or reference changed.")
 
@@ -870,8 +917,14 @@ class Window(QMainWindow):
             self.progress_crew_watch=[];self.crew_roster_watch=False;self.progress_crew_token=None;self.progress_crew_plan=None;self.perk_advice=[]
             return
         progress=state["progression"];t=progress["target"];tid=t.get("tank_id");sub=t.get("subrole")
-        if not tid or not sub:return
         route=progress.get("route") or []
+        # 02A factual targets do not store custom subroles. Existing route
+        # preparation still provides its temporary legacy setup choice.
+        if not sub:sub=next((r.get("subrole") for r in route if r.get("tank_id")==tid and r.get("subrole")),None)
+        if not tid or not sub:
+            self.progress_crew_watch=[];self.crew_roster_watch=False;self.progress_crew_token=None;self.progress_crew_plan=None;self.perk_advice=[]
+            self.route_crew.setText("Waiting for target preparation route.")
+            return
         source=next((x.get("crew_source_tank_id",x.get("tank_id")) for x in route if isinstance(x,dict) and type(x.get("crew_source_tank_id",x.get("tank_id"))) is int and x.get("crew_source_tank_id",x.get("tank_id"))!=tid),t.get("crew_source") or tid)
         try:
             e=RouteEvidence(state,self.reference_cache.reference.active["game_version"])
@@ -1180,6 +1233,8 @@ class Window(QMainWindow):
         self.show()
 
     def closeEvent(self, event):
+        if self.rank_search is not None:
+            self.rank_close_pending=True;self.cancel_rank();event.ignore();return
         if self.updates and self.updates.future is not None:
             self.statusBar().showMessage("Wait for the current update operation to finish.")
             event.ignore();return

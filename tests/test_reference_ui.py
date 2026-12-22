@@ -11,9 +11,9 @@ from src.ui.window import Window
 class FixtureCache:
     reference=SimpleNamespace(active={"game_version":"2.4.2.2","revision":1})
     def vehicles(self):
-        return [{"id":1,"name":"T-34","nation":"USSR","tier":5,"researchable":True},
-                {"id":2,"name":"T-34","nation":"China","tier":5,"researchable":False},
-                {"id":3,"name":"AMX 13 105","nation":"France","tier":10,"researchable":True}]
+        return [{"id":1,"name":"T-34","nation":"USSR","tier":5,"researchable":True,"class":"mediumTank","game_tags":[]},
+                {"id":2,"name":"T-34","nation":"China","tier":5,"researchable":False,"class":"mediumTank","game_tags":[]},
+                {"id":3,"name":"AMX 13 105","nation":"France","tier":10,"researchable":True,"class":"lightTank","game_tags":["role_LT_scout"]}]
 
 
 class ReferenceUITests(unittest.TestCase):

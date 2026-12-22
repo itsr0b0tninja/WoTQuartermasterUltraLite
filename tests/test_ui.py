@@ -63,9 +63,9 @@ class UITests(unittest.TestCase):
     def test_calculator_and_setup_inputs(self):
         w = self.window
         self.assertEqual([n for n, c in w.tiers.items() if c.isChecked()], list(range(6, 12)))
-        self.assertEqual(w.calc_config.currentText(), "Fully Configured")
-        w.calc_role.setCurrentText("Artillery Support")
-        self.assertEqual(w.calc_subrole.itemText(1), "Suppression")
+        self.assertEqual(w.calc_class.currentText(), "Light Tank")
+        w.calc_class.setCurrentText("SPG")
+        self.assertEqual(w.calc_role.currentText(), "All roles")
         w.by_tank.setChecked(True)
         self.assertEqual(w.calc_modes.currentIndex(), 1)
         w.setup_role.setCurrentText("Frontline Fighter")

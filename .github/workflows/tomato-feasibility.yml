@@ -1,12 +1,5 @@
 name: v1.1.0 01A source feasibility
 on:
-  push:
-    branches: [v1.1.0]
-    paths:
-      - 'src/core/tomato_*.py'
-      - 'tests/test_tomato_dom.py'
-      - 'tools/tomato_live_probe.py'
-      - '.github/workflows/tomato-feasibility.yml'
   workflow_dispatch:
 permissions:
   contents: read

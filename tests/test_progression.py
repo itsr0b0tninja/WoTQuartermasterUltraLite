@@ -128,6 +128,11 @@ class OfficialRouteTests(unittest.TestCase):
             p=next(x for x in r['steps'] if x['kind']=='purchase_tank')
             self.assertEqual(p['credit_cost'],3529800);self.assertEqual(p['wallet_buffer'],649000)
             import copy
+            empirical=copy.deepcopy(s)
+            empirical['progression']['target']={"tank_id":58961,"name":"Manticore","vehicle_class":"Light Tank","role":"Scout","role_tag":"role_LT_scout","role_status":"verified"}
+            empirical_route=service.calculate(empirical,{**DEFAULTS,'spending':'Minimal'})
+            self.assertEqual([x['item_id'] for x in empirical_route['steps'] if x['kind']=='research'],[32339,523604,58705,24660,58961])
+            self.assertNotIn("subrole",empirical['progression']['target'])
             progressed=copy.deepcopy(s)
             progressed['sections']['research']['data']['unlocked_item_ids'] += [32339,523604,58705]
             progressed['sections']['combat_xp']['data']['59473']=6900

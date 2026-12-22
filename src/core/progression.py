@@ -272,7 +272,10 @@ class ProgressionService:
         route=[];notes=[];future_owned=set(e.owned);planned=set(done);prepared=set();optimized=set();buffers={};roles={};planned_signatures={};crew_sources={}
         def role_for(t):
             if t not in roles:
-                if t==tid:roles[t]=target['subrole']
+                # 02A saves factual official roles only. Until preparation is
+                # replaced, reuse the existing legacy setup selection internally;
+                # do not persist a fabricated custom role on an empirical target.
+                if t==tid and target.get('subrole'):roles[t]=target['subrole']
                 else:
                     r=self.optimal(t,mode);roles[t]=r['subrole'] if r else None
             return roles[t]
@@ -624,7 +627,7 @@ def write_checklist(root,account,target,lines):
     if not KEY.fullmatch(account) or type(target.get('tank_id')) is not int:raise ValueError('Invalid completion identity')
     folder=Path(root)/'checklists';folder.mkdir(parents=True,exist_ok=True)
     path=folder/(account+'-'+str(target['tank_id'])+'.txt')
-    body=target.get('name','Target')+' — '+target.get('subrole','')+'\nRemaining improvements (priority order; verify in game)\n\n'+'\n'.join(str(i+1)+'. '+line for i,line in enumerate(lines))+'\n'
+    body=target.get('name','Target')+' — '+(target.get('subrole') or target.get('role') or target.get('vehicle_class') or '')+'\nRemaining improvements (priority order; verify in game)\n\n'+'\n'.join(str(i+1)+'. '+line for i,line in enumerate(lines))+'\n'
     fd,temp=tempfile.mkstemp(prefix='.checklist-',dir=folder)
     try:
         with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(body)

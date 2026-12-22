@@ -27,6 +27,33 @@ class TomatoTests(unittest.TestCase):
         with self.assertRaises(EvidenceUnavailable):parse_snapshot(s,58961,"pro-loadouts")
         s["pro"]={"ammo":[{"type":"AP","count":"0"},{"type":"HE","count":"3"}],"equipment":[],"consumables":[],"specs":[]}
         self.assertEqual(parse_snapshot(s,58961,"pro-loadouts")["ammo"][0]["count"],0)
+    def test_policy_cancel_and_denial(self):
+        from PySide6.QtWidgets import QApplication
+        from PySide6.QtCore import QTimer
+        from unittest.mock import patch
+        from src.core.tomato_browser import PublicBrowser
+        from urllib.robotparser import RobotFileParser
+        import time
+        app=QApplication.instance() or QApplication([])
+        # Policy wait is cancellable even while the HTTP worker is blocked.
+        browser=PublicBrowser();flag=[False]
+        def slow(*a,**k):time.sleep(.4);raise OSError("offline")
+        try:
+            QTimer.singleShot(20,lambda:flag.__setitem__(0,True))
+            with patch("src.core.tomato_browser.urlopen",side_effect=slow):
+                with self.assertRaisesRegex(EvidenceUnavailable,"Cancelled"):
+                    browser._check(tank_url(58961,"manticore","stats"),lambda:flag[0])
+            from unittest.mock import MagicMock
+            response=MagicMock();response.status=200;response.geturl.return_value="https://tomato.gg/robots.txt"
+            response.read.return_value=b"User-agent: *\nAllow: /"
+            manager=MagicMock();manager.__enter__.return_value=response
+            with patch("src.core.tomato_browser.urlopen",return_value=manager):
+                browser._check(tank_url(58961,"manticore","stats"),lambda:False)
+            self.assertTrue(browser.robots.can_fetch("*",tank_url(58961,"manticore","stats")))
+            browser.robots=RobotFileParser();browser.robots.parse(["User-agent: *","Disallow: /tanks/"])
+            with self.assertRaisesRegex(EvidenceUnavailable,"policy does not allow"):
+                browser._check(tank_url(58961,"manticore","stats"),lambda:False)
+        finally:browser.close()
     def test_qt_dom(self):
         from PySide6.QtWidgets import QApplication
         from PySide6.QtWebEngineCore import QWebEnginePage
