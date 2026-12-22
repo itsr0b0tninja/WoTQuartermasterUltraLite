@@ -1198,7 +1198,7 @@ class Window(QMainWindow):
         self.setting_status.setVisible(bool(self.settings.warning))
         body.addWidget(self.setting_status)
         form = QFormLayout()
-        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         for key, name in (
             ("spending", "Progression spending"), ("wallet_base", "Wallet base reserve (credits)"),
@@ -1241,6 +1241,7 @@ class Window(QMainWindow):
             self.connector_region.setCurrentIndex(self.connector_region.findData(self.connector.region))
             self.connector_region.currentIndexChanged.connect(self.change_connector_region)
             form=QFormLayout()
+            form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
             form.addRow("Game region",self.connector_region)
             body.addLayout(form)
             self.sync_button.clicked.connect(self.request_manual_sync)
@@ -1250,10 +1251,11 @@ class Window(QMainWindow):
         self.mod_check=unavailable_button("Check connector");self.mod_install=unavailable_button("Install / update / repair")
         self.mod_verify=unavailable_button("Verify installation");self.mod_rollback=unavailable_button("Restore previous connector")
         self.mod_remove=unavailable_button("Remove UltraLiteConnector")
-        for buttons in ((self.mod_choose,self.mod_detect),(self.mod_check,self.mod_install),(self.mod_verify,self.mod_rollback),(self.mod_remove,)):
-            row=QHBoxLayout()
-            for button in buttons:row.addWidget(button)
-            body.addLayout(row)
+        # Keep complete action captions at minimum width under native Windows
+        # font metrics; use full-width rows instead of additive button minima.
+        for button in (self.mod_choose,self.mod_detect,self.mod_check,self.mod_install,
+                       self.mod_verify,self.mod_rollback,self.mod_remove):
+            body.addWidget(button)
         layout.addWidget(box)
         box, body = panel("Shared database")
         self.reference_status = label("Checking local database…", "muted")

@@ -69,6 +69,13 @@ class VisualUI(unittest.TestCase):
                 self.assertEqual(page.horizontalScrollBar().maximum(),0,(name,width))
                 self.assertFalse(w.grab().isNull())
         self.assertTrue(w.rules_view.findChildren(QToolButton))
+        w.resize(680,460);w.navigate("Settings")
+        for toggle in w.rules_view.findChildren(QToolButton):toggle.setChecked(True)
+        self.app.processEvents()
+        self.assertEqual(w.pages["Settings"].horizontalScrollBar().maximum(),0)
+        for key in ("wallet_base","gold_buffer","spending"):
+            field=w.controls[key]
+            self.assertGreaterEqual(field.width(),field.minimumSizeHint().width())
     def test_rank_table_keyboard_and_long_names(self):
         w=self.w
         rows=[dict(id=i,name="Very long tank designation "+str(i),tier=10,nation="UK",role="Scout",role_status="verified",status="fresh",differential_pp=10-i,cohort_players=100,cohort_battles=1000,overall_battles=2000,retrieved_at=time.time()) for i in range(10)]
