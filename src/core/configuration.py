@@ -5,11 +5,12 @@ from math import floor, isfinite
 from .compatibility import records, observed, compact_id
 from .module_facts import signature,obj,ModuleFacts
 from .module_selection import select_modules,gun_ammo_match,shell_type
-from .loadout_selection import choose_build,build_order,family,dominates,measured_rows
+from .loadout_selection import choose_build,build_order,family,dominates,measured_rows,resolve_equipment_ids
 from .configuration_rules import configured_projection,field_budget,field_observation,active_field_effects
 from .crew import CrewService,training_budget
 from .configuration_rules import FieldTrees, kpis, currency, numeric
 from .official_roles import resolve
+from .field_advice import recommend_fields,apply_choice,choice_label
 from .affordability import AccountEvidence, installed_quantities, evaluate, loadout_buffer, spending_limits, money, count
 
 MODULES=(("chassis","chassis"),("engine","engines"),("radio","radios"),("fuelTank","fuelTanks"),("turret","turrets"),("gun","guns"))
@@ -292,21 +293,24 @@ def observed_fields(plan,table):
     lookup={}
     for s in pairs:
         for c in s.get("choices",[]):
-            for key in (c["name"],c.get("image")):
+            for key in set((c["name"],c.get("image"),c.get("label"),choice_label(c))):
                 if key:lookup.setdefault(key,[]).append((s,c))
     candidates=[]
     for row in measured_rows(table):
         keys=row.get("item_keys") or row["items"]
-        matches=[lookup[x][0] for x in keys if len(lookup.get(x,[]))==1]
+        matches=[]
+        for index,(key,label) in enumerate(zip(keys,row["items"])):
+            if index in row.get("disabled_indices",[]):continue
+            found=lookup.get(key,[]) or lookup.get(label,[])
+            if len(found)==1:
+                step,choice=found[0]
+                matches.append((step,{**choice,"display_name":label} if label!=key else choice))
         if not matches or len({s["id"] for s,c in matches})!=len(matches):continue
         candidates.append((row,keys,matches))
     candidates.sort(key=lambda x:len(x[1])!=len(x[2]))
     for row,keys,matches in candidates:
         for step,choice in matches:
-            step["choice"]=choice;step["effects"]=choice["effects"]
-            if plan["credits"] is not None:plan["credits"]+=choice["cost"].get("credits",0)
-            if plan["xp"] is not None:plan["xp"]+=choice["cost"].get("xp",0)
-            plan["effects"].append({"effects":choice["effects"],"source":"field","vehicle_class":plan.get("vehicle_class")})
+            apply_choice(plan,step,choice,"Tomato.gg observed combination")
         return {**row,"matched_choices":len(matches),"unmapped_choices":len(keys)-len(matches)}
     return None
 
@@ -391,16 +395,39 @@ class SetupService:
             eq_items=[i for i in eq_items if i.get("categories") or i["id"] in held or (e.depot("equipment",i["id"]) or 0)>0]
         if mode=="Available" and not precious:
             eq_items=[i for i in eq_items if not str(i.get("internal","")).startswith("modernized") or i["id"] in held or (e.depot("equipment",i["id"]) or 0)>0]
-        if stock and sig[-1]!=stock[-1]:
+        equipment_table=tables.get("Equipment (In-game)")
+        preview_row,preview_builds=choose_build(equipment_table,eq_items,entries,vehicle,slots,"equipment")
+        # Stock fit evidence cannot establish a rammer on a different gun.
+        # Keep the statistical recommendation visible, but conditional.
+        nonstock=bool(stock and sig[-1]!=stock[-1])
+        if nonstock:
             eq_items=[i for i in eq_items if family(i)!="tankRammer"]
-            notes.append("Non-stock gun: rammer fitting is deferred unless a matching native fit is available.")
-        eqrow,builds=choose_build(tables.get("Equipment (In-game)"),eq_items,entries,vehicle,slots,"equipment")
+        eqrow,builds=choose_build(equipment_table,eq_items,entries,vehicle,slots,"equipment") if nonstock else (preview_row,preview_builds)
+        equipment_preview=[]
+        preview_best=[]
+        if preview_row and preview_builds:
+            preview_best=next(build_order(preview_builds))
+            equipment_preview=[{**i,"fit_status":"Verify gun compatibility" if nonstock and family(i)=="tankRammer" else "Reference fit"} for i in preview_best]
+        equipment_source="Tomato.gg loadout analytics" if preview_row else None
+        if not preview_row and pro.get("equipment"):
+            # A public player build is evidence of a build, NOT aggregate usage.
+            from .loadout_selection import fitted_combinations
+            observed=dict(items=pro["equipment"],item_keys=pro.get("equipment_keys") or pro["equipment"])
+            raw=list(fitted_combinations(observed,cat["equipment"],entries,vehicle,slots,"equipment"))
+            if raw:
+                equipment_preview=[{**i,"fit_status":"Verify gun compatibility" if nonstock and family(i)=="tankRammer" else "Reference fit"} for i in next(build_order(raw))]
+                equipment_source="Single public player build; usage and adjusted WR unavailable"
+        equipment_issue=None
+        if not equipment_preview:
+            equipment_issue=("Measured combinations could not be matched to verified compatible equipment." if equipment_table else "Equipment analytics unavailable; no verified public build.")
+        elif not eqrow or eqrow!=preview_row:
+            notes.append("Preferred equipment build shown separately; current module fit or spending rules may defer installation.")
         selected_equipment=[]
         if eqrow:
             notes.append("Observed equipment families: "+", ".join(eqrow["items"])+f" — {eqrow['usage_pct']}% usage, {eqrow['adjusted_wr_pp']:+g} pp adjusted WR"+(" (non-positive fallback)" if eqrow["adjusted_wr_pp"]<=0 else ""))
-            ordered=list(build_order(builds))
-            if mode=="Best":selected_equipment=ordered[0]
+            if mode=="Best":selected_equipment=preview_best if builds is preview_builds else next(build_order(builds))
             else:
+                ordered=list(build_order(builds))
                 held=installed.get("equipment",{})
                 def reuse(b):return (-sum(i["id"] in held or (e.depot("equipment",i["id"]) or 0)>0 for i in b),sum(i["id"] not in held for i in b))
                 ordered.sort(key=reuse)
@@ -416,7 +443,7 @@ class SetupService:
                         trial=selected_equipment+[i]
                         if price_basket(items+trial)[1]["affordable"] is True:selected_equipment=trial
                 if len(selected_equipment)!=len(eqrow["items"]):notes.append("Observed combination not fully affordable or removal/compatibility evidence unavailable; remaining items deferred.")
-        else:notes.append("No compatible measured equipment combination; no optional purchase inferred.")
+        else:notes.append("No actionable compatible measured equipment combination; no optional purchase inferred.")
         if mode=="Available" and not selected_equipment:
             for i in cat["equipment"]:
                 if i["id"] in installed.get("equipment",{}):
@@ -449,7 +476,14 @@ class SetupService:
         field=self.ref.field_plan(vehicle,c)
         fieldrow=observed_fields(field,tables.get("Field Mods (In-game)"))
         if fieldrow:notes.append(f"Observed field combination: {fieldrow['usage_pct']}% usage, {fieldrow['adjusted_wr_pp']:+g} pp adjusted WR; {fieldrow['matched_choices']} mapped, {fieldrow['unmapped_choices']} deferred.")
-        elif field["steps"]:notes.append("Optional field choices deferred: exact native choice evidence unavailable.")
+        elif field["steps"]:notes.append("Exact statistical field choices unavailable; native role characteristics used where supported.")
+        if policy!="Minimal":recommend_fields(field,vehicle)
+        seen=field_observation(field,live)
+        for field_step in field.get("steps",[]):
+            if seen is None:field_step["unlock_status"]="Unlock status unknown"
+            elif field_step["id"] not in seen[0]:field_step["unlock_status"]="Locked"
+            elif field_step.get("choice") and seen[1].get(str(field_step["id"]))==field_step["choice"]["name"]:field_step["unlock_status"]="Selected"
+            else:field_step["unlock_status"]="Unlocked"
         fb=None
         if mode=="Available" and priced and priced["affordable"] is True and fieldrow and policy not in ("Minimal","Optimal"):
             combat=count(obj(e.section("combat_xp")).get(str(tank)))
@@ -461,7 +495,7 @@ class SetupService:
         if selected_equipment or module_choice:
             fact=next((o for o in self.facts.options(tank) if signature(o["modules"])==sig),None)
             if fact:
-                field_effects=field["effects"] if mode=="Best" and fieldrow else active_field_effects(field,live)[0]
+                field_effects=field["effects"] if mode=="Best" else active_field_effects(field,live)[0]
                 projection,unsupported=configured_projection(fact["attrs"],selected_equipment+[i for i in items if i["category"]=="consumables"]+field_effects,fact["mechanics"],self.crew.ref.layout(tank) or [])
         current_configuration={}
         native_categories=dict(MODULES,ammunition="ammunition",equipment="equipment",consumables="consumables")
@@ -474,7 +508,7 @@ class SetupService:
                 current_configuration[category].append({"id":mid,"name":name,"count":amount})
         result=dict(current_configuration=current_configuration,current_configuration_quality="Live observation" if e.live else "Cached observation",tank=vehicle,official_role=official.role or official.vehicle_class,mode=mode,items=items,priced=priced,buffer=buffer,buffer_quality=quality,stock_fit=sig==stock,
                     complete=False,notes=notes,watch_ids=[i["id"] for i in items],crew_plan=self.crew.plan(tank,state,settings),field_plan=field,field_budget=fb,
-                    recommendation_status="evidence_available" if analytics and analytics.data else "evidence_unavailable",module_choice=module_choice,module_signature=sig,equipment_evidence=eqrow,field_evidence=fieldrow,projection=projection,projection_unknown=unsupported)
+                    recommendation_status="evidence_available" if analytics and analytics.data else "evidence_unavailable",module_choice=module_choice,module_signature=sig,equipment_evidence=eqrow,equipment_preview=equipment_preview,equipment_preview_evidence=preview_row,equipment_source=equipment_source,equipment_issue=equipment_issue,field_evidence=fieldrow,projection=projection,projection_unknown=unsupported)
         if partial_target and priced and priced["affordable"] is not True:
             partial=partial_loadout(result,e,settings,installed,precious)
             if partial:return partial

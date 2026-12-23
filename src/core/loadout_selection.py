@@ -23,12 +23,35 @@ def measured_rows(table):
     rows=[r for r in rows if type(r.get("adjusted_wr_pp")) in (int,float) and type(r.get("usage_pct")) in (int,float)]
     return sorted(rows,key=lambda r:(r["adjusted_wr_pp"]<=0,-r["usage_pct"],-r.get("battles",0),tuple(r["items"])))
 
+def identity_key(value):
+    return re.sub(r"[^a-z0-9]","",str(value).casefold())
+
+def resolve_equipment_ids(row,items):
+    """Recognise native variant IDs, exact English names and family IDs.
+    Ambiguous display labels may resolve only when all candidates share a family."""
+    lookup={}
+    for item in items:
+        f=family(item)
+        if not f:continue
+        for key in (item.get("internal"),item.get("name"),re.sub(r"\s+Class\s+[1-4]$","",item.get("name") or "",flags=re.I),f):
+            if key:lookup.setdefault(identity_key(key),set()).add(f)
+    for key,f in ALIASES.items():
+        if any(family(i)==f for i in items):lookup.setdefault(identity_key(key),set()).add(f)
+    result=[]
+    keys=row.get("item_keys") or row["items"]
+    for key,label in zip(keys,row["items"]):
+        values=lookup.get(identity_key(key),set())
+        if not values:values=lookup.get(identity_key(label),set())
+        if len(values)!=1:return None
+        result.append(next(iter(values)))
+    return result
+
 def fitted_combinations(row,items,entries,vehicle,slots,category):
     """Exact source family/ID mapping and observed slot legality. No arbitrary
     substitute families, no claim of fit when reference evidence is absent."""
     from .configuration import compatible
-    names=row.get("item_keys") or row["items"]
-    if len(set(names))!=len(names):return
+    names=resolve_equipment_ids(row,items) if category=="equipment" else row.get("item_keys") or row["items"]
+    if not names or len(set(names))!=len(names):return
     allowed={(e["slot"],e["item_id"]) for e in entries if e["category"]==category and e["allowed"]}
     indices=sorted({s for s,i in allowed})
     if len(names)!=len(indices):return

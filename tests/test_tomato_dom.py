@@ -22,6 +22,11 @@ class TomatoTests(unittest.TestCase):
         r=parse_snapshot(s,58961,"loadouts");self.assertEqual(r["tables"]["Equipment (In-game)"]["rows"][0]["adjusted_wr_pp"],.09);self.assertEqual(r["crew"][0]["perks"][0]["usage_pct"],97.9);self.assertIn("Field Mods (In-game)",r["gaps"])
         s["analytics"]["Equipment (In-game)"]["rows"][0][-1]["text"]="—"
         self.assertIn("Equipment (In-game)",parse_snapshot(s,58961,"loadouts")["gaps"])
+    def test_neutral_field_icon_preserved(self):
+        s=snap("loadouts");s["analytics"]={"Field Mods (In-game)":{"header":"Sample","headers":["#","","Usage","Battles","Adjusted WR ±"],"rows":[[{"text":"1"},{"images":["Neutral","Sensitive Optics"],"image_paths":["/field-mods/choice_disabled.webp","/field-mods/improvedScope.webp"]},{"text":"10%"},{"text":"100"},{"text":"+0.1%"}]]}}
+        row=parse_snapshot(s,58961,"loadouts")["tables"]["Field Mods (In-game)"]["rows"][0]
+        self.assertEqual(row["disabled_indices"],[0])
+        self.assertEqual(row["item_keys"],["choice","improvedScope"])
     def test_public_image_ids(self):
         s=snap("loadouts");s["analytics"]={"Consumables (In-game)":{"header":"Sample","headers":["#","","Usage","Battles","Adjusted WR ±"],"rows":[[{"text":"1"},{"images":["Test Skill","Small Repair Kit"],"image_paths":["/equipment/ration_uk.webp","/equipment/smallRepairkit.webp"]},{"text":"10%"},{"text":"100"},{"text":"+0.1%"}]]}}
         row=parse_snapshot(s,58961,"loadouts")["tables"]["Consumables (In-game)"]["rows"][0]

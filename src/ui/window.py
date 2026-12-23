@@ -23,7 +23,7 @@ from ..core.progress import ProgressAdvice, current_tank, latest_objective, obje
 from ..core.affordability import AccountEvidence
 from .widgets import STYLE, SearchDropdown, label, panel, scroll_page, DetailView, tone, primary, table_style
 from .sync_refresh import account_render_inputs
-from .presentation import route_sections, objective_meter, advice_sections, crew_sections, configuration_sections
+from .presentation import route_sections, objective_meter, advice_sections, crew_sections, configuration_sections, field_sections
 
 _UNSET=object()
 
@@ -970,6 +970,7 @@ class Window(QMainWindow):
 
     def tank_setup(self):
         page, layout = scroll_page()
+        self.setup_scroll=page
         box, body = panel("Tank setup")
         form = QFormLayout()
         self.setup_tank = SearchDropdown("Tank database unavailable")
@@ -992,6 +993,9 @@ class Window(QMainWindow):
         body.addWidget(label("Best shows recommended configuration without affordability checks. Available uses verified account resources and protected reserves.", "muted"))
         layout.addWidget(box)
         box, body = panel("Configuration")
+        self.setup_status=label("", "muted")
+        self.setup_status.setFixedHeight(24)
+        body.addWidget(self.setup_status)
         self.setup_results = DetailView("No setup calculated.")
         body.addWidget(self.setup_results)
         layout.addWidget(box)
@@ -1007,6 +1011,7 @@ class Window(QMainWindow):
         self.setup_epoch+=1
         self.setup_last=None
         self.setup_results.clear_folds()
+        self.setup_status.setText("")
         v=next((v for v in self.reference_vehicles if v["id"]==self.setup_tank.current_data()),None)
         try:
             r=resolve(v) if v else None
@@ -1104,12 +1109,13 @@ class Window(QMainWindow):
     def refresh_setup_evidence(self,state):
         if self.setup_last is not None and self.setup_mode.currentText() in ("Available","Best"):
             if self.setup_evidence(state)!=self.setup_last and self.setup_future is None and self.configure.isEnabled():
-                self.start_setup(False)
+                self.start_setup(False,background=True)
 
-    def start_setup(self,fetch=True):
+    def start_setup(self,fetch=True,*,background=False):
         if not self.configure.isEnabled() or self.rank_search is not None or self.setup_fetching:return
         state=self.accounts.view() if self.accounts else None
         self.setup_last=self.setup_evidence(state)
+        self.setup_background=background
         self.setup_job=(self.setup_epoch,self.setup_tank.current_data())
         job=self.setup_job;service=self.setup_service
         vehicle=next((v for v in self.reference_vehicles if v["id"]==job[1]),None)
@@ -1139,7 +1145,9 @@ class Window(QMainWindow):
             if cancelled():return
             state=self.accounts.view() if self.accounts else None
             self.setup_last=self.setup_evidence(state)
-        self.setup_results.setText("Calculating documented setup and costs…")
+        if background:
+            self.setup_status.setText("Refreshing configuration…")
+        else:self.setup_results.setText("Calculating documented setup and costs…")
         self.setup_future=self.service_executor.submit(self.setup_service.calculate,self.setup_job[1],
             self.setup_mode.currentText(),dict(self.settings.values),state)
         self.update_setup_controls()
@@ -1156,7 +1164,8 @@ class Window(QMainWindow):
         try:r=future.result()
         except (ValueError,KeyError,TypeError,sqlite3.Error,OSError):
             self.logger.warning("SETUP_CALCULATION_UNAVAILABLE",exc_info=True)
-            self.setup_results.setText("Setup unavailable for this tank; check the reference database.")
+            if self.setup_background:self.setup_status.setText("Refresh unsuccessful; previous configuration shown.")
+            else:self.setup_results.setText("Setup unavailable for this tank; check the reference database.")
             return
         def coins(value):
             if value is None:return "unknown"
@@ -1190,30 +1199,10 @@ class Window(QMainWindow):
         else:sections.insert(0,("buffer","Reference costs",[("Full-loadout reserve",str(r["buffer"])+" credits" if r["buffer"] is not None else "Unknown",r["buffer_quality"])],True))
         if r["priced"] and (p["blocked"] or p["unknown"]):sections.append(("blocked","Deferred / unverified", [("Verify",x,"") for x in p["blocked"]+p["unknown"]],True))
         start=len(lines)
-        field=r.get("field_plan") or {}
-        if field.get("status") not in (None,"not_applicable"):
-            lines.append("Field modifications — published reference; "+("verified existing unlocks and paid choices" if (r.get("field_budget") or {}).get("status")=="known_state" else "existing unlocks and paid choices unverified"))
-            if field.get("tree"):lines.append("Game tree: "+field["tree"])
-            if field.get("xp") is not None:lines.append(f"From zero: {field['xp']:,} XP + {field['credits']:,} credits (not included in current Available basket)")
-            for step in field.get("steps",[]):
-                choice=step.get("choice")
-                title=(choice.get("label") or choice["name"]) if choice else (step.get("label") or step["name"])
-                if step["type"]=="pair_modification" and choice is None:title+=" (leave neutral)"
-                lines.append(f"Step {step['id']} — {title} | {coins(step['cost'])}"+(f" + {coins(choice['cost'])}" if choice else ""))
-                if choice or step.get("effects"):
-                    lines.append("  "+", ".join(f"{e.get('name')}: {e.get('type')} {e.get('value')}" for e in step["effects"]))
-            lines.extend(field.get("unknown",[]))
-            budget=r.get("field_budget") or {}
-            if budget.get("status")=="from_zero_forecast":
-                lines.append(f"Conditional field spend from zero after loadout: {budget['credits']:,} credits; {budget['combat_xp']:,} combat XP; {budget['free_xp']:,} free XP — verify existing unlocks first")
-            elif budget.get("status")=="deferred_optional":
-                lines.append("Field improvements deferred behind mandatory loadout and crew preparation.")
-            elif budget.get("status")=="known_state":
-                lines.append(f"Separate incremental field forecast: {budget['credits']:,} credits; {budget['combat_xp']:,} combat XP; {budget['free_xp']:,} free XP")
-        for slot,categories in r.get("slot_suggestions",[]):
-            unlock=field.get("slot") or {}
-            lines.append(f"Slot {slot+1}: candidate specialisation {', '.join(categories)} — field step {unlock.get('step','?')} ({coins(unlock.get('cost'))} XP unlock evidence, current state unknown)")
-        if len(lines)>start:sections.append(("fields","Field modifications and slot specialisations",[("Forecast",x,"") for x in lines[start:]],False))
+        field_rows=field_sections(r)
+        if field_rows:
+            sections.append(("fields","Field modifications and slot specialisations",field_rows,True))
+            lines.extend(" — ".join(x for x in row if x) for row in field_rows)
         start=len(lines)
         if r.get("crew_budget"):
             cb=r["crew_budget"]
@@ -1238,7 +1227,18 @@ class Window(QMainWindow):
         lines.extend(r["notes"])
         if not r["complete"]:lines.append("Partial setup: destination crew and/or deferred improvements remain.")
         if len(lines)>start:sections.append(("evidence","Evidence, reference stats and deferred changes",[("Note",x,"") for x in lines[start:]],True))
+        bar=self.setup_scroll.verticalScrollBar()
+        pos=bar.value()
+        anchor=self.setup_results.scroll_anchor(self.setup_scroll) if self.setup_background else None
         self.setup_results.render("\n".join(lines),sections,message="\n".join(summary[:2]))
+        self.setup_status.setText("")
+        if self.setup_background:
+            job=self.setup_job
+            def restore():
+                if job==self.setup_job and job==(self.setup_epoch,self.setup_tank.current_data()):
+                    self.setup_results.restore_anchor(self.setup_scroll,anchor,pos)
+            restore()
+            QTimer.singleShot(0,restore)
         self.logger.info("SETUP_CALCULATED tank=%s mode=%s complete=%s",r["tank"]["id"],r["mode"],r["complete"])
         self.setup_watch=r["watch_ids"]
         self.refresh_connector_priority()

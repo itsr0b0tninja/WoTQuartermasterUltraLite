@@ -110,6 +110,7 @@ def parse_snapshot(snapshot,tank_id,tab):
                     paths=row[images].get("image_paths",[])
                     if len(paths)==len(items) and all(isinstance(p,str) and re.fullmatch(r"/(?:equipment|field-mods)/[A-Za-z0-9_]+\.webp",p) for p in paths):
                         entry["item_keys"]=[p.rsplit("/",1)[-1].removesuffix(".webp").removesuffix("_disabled") for p in paths]
+                        if name=="Field Mods (In-game)":entry["disabled_indices"]=[i for i,p in enumerate(paths) if p.endswith("_disabled.webp")]
                     rows.append(entry)
                 if not rows: raise EvidenceUnavailable("No measured rows")
                 tables[name]={"sample_label":t["header"],"rows":rows,"coverage":"displayed rows only"}

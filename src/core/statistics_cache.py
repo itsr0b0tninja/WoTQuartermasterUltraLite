@@ -33,7 +33,7 @@ class StatisticsCache:
                 retrieved REAL NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(tank_id,kind,source,region,mode,cohort))""")
     def _key(self,tank_id,kind):
         if type(tank_id) is not int or tank_id<=0 or kind not in KINDS:raise ValueError("Invalid statistics cache key")
-        return (tank_id,kind,"tomato.gg","EU","recent-30-days" if kind=="stats" else "public-loadouts","52-56" if kind=="stats" else "")
+        return (tank_id,kind,"tomato.gg","EU","recent-30-days" if kind=="stats" else "public-loadouts-v2" if kind=="loadouts" else "public-loadouts","52-56" if kind=="stats" else "")
     def _validate(self,tank_id,kind,data):
         if not isinstance(data,dict) or data.get("tank_id")!=tank_id or data.get("region")!="EU":
             raise EvidenceUnavailable("Wrong tank or region")
@@ -54,6 +54,9 @@ class StatisticsCache:
                     if not isinstance(row,dict) or not _names(row.get("items")) or not _number(row.get("usage_pct"),0,100) or not _number(row.get("adjusted_wr_pp"),-100,100) or type(row.get("battles")) is not int or row["battles"]<0:
                         raise EvidenceUnavailable("Malformed analytics row")
                     if "item_keys" in row and (not _names(row["item_keys"]) or len(row["item_keys"])!=len(row["items"])):raise EvidenceUnavailable("Malformed item identities")
+                    disabled=row.get("disabled_indices",[])
+                    if not isinstance(disabled,list) or any(type(i) is not int or not 0<=i<len(row["items"]) for i in disabled) or len(set(disabled))!=len(disabled):
+                        raise EvidenceUnavailable("Malformed disabled field choices")
             for seat in crew:
                 if not isinstance(seat,dict) or not isinstance(seat.get("seat"),str) or not _names(seat.get("roles")) or not isinstance(seat.get("perks"),list) or not seat["perks"]:
                     raise EvidenceUnavailable("Malformed crew seat")

@@ -231,6 +231,7 @@ class DetailView(QWidget):
         self.body.setContentsMargins(0,0,0,0)
         self.body.setSpacing(8)
         self.expanded={}
+        self.cards={}
         self._text=""
         self._content=None
         self.setText(initial)
@@ -241,7 +242,24 @@ class DetailView(QWidget):
     def clear_folds(self):
         self.expanded.clear()
 
+    def scroll_anchor(self,area):
+        # Preserve the visible section and offset, not just numeric scroll.
+        for k,w in self.cards.items():
+            y=w.mapTo(area.viewport(),w.rect().topLeft()).y()
+            if y+w.height()>0:return (k,y)
+        return None
+
+    def restore_anchor(self,area,anchor,position):
+        self.body.activate()
+        area.widget().layout().activate()
+        bar=area.verticalScrollBar()
+        if anchor and anchor[0] in self.cards:
+            w=self.cards[anchor[0]]
+            bar.setValue(bar.value()+w.mapTo(area.viewport(),w.rect().topLeft()).y()-anchor[1])
+        else:bar.setValue(position)
+
     def _clear(self):
+        self.cards={}
         while self.body.count():
             item=self.body.takeAt(0)
             widget=item.widget()
@@ -268,6 +286,7 @@ class DetailView(QWidget):
         for section in sections:
             key,title,rows,opened=section
             outer=QFrame(objectName="subpanel")
+            self.cards[key]=outer
             outer.setSizePolicy(QSizePolicy.Policy.Preferred,QSizePolicy.Policy.Minimum)
             v=QVBoxLayout(outer);v.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize);v.setContentsMargins(9,8,9,8);v.setSpacing(5)
             toggle=QToolButton();toggle.setText(title)

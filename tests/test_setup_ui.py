@@ -1,6 +1,7 @@
 import os,tempfile,unittest
 from types import SimpleNamespace
 from PySide6.QtWidgets import QApplication
+from src.ui.widgets import DetailView,scroll_page
 from src.core.database import Database
 from src.core.accounts import Accounts
 from src.core.foundation import Settings,setup_logging
@@ -29,6 +30,14 @@ class SetupUI(unittest.TestCase):
                 self.assertTrue(w.configure.isEnabled());w.start_setup()
                 w.setup_future.result(timeout=5);w.finish_setup()
                 self.assertIn("Test Tank",w.setup_results.text())
+                previous=w.setup_results.text()
+                w.setup_results.expanded["buffer"]=False
+                w.start_setup(False,background=True)
+                self.assertEqual(w.setup_results.text(),previous)
+                self.assertIn("Refreshing",w.setup_status.text())
+                w.setup_future.result(timeout=5);w.finish_setup()
+                self.assertEqual(w.setup_status.text(),"")
+                self.assertFalse(w.setup_results.expanded["buffer"])
                 self.assertEqual(accounts.view()["progression"]["target"]["name"],"Original")
                 accounts.apply_report(report(A,101,"Alpha"));w.render_account()
                 self.assertIn("Test Tank",w.setup_results.text())
@@ -38,3 +47,20 @@ class SetupUI(unittest.TestCase):
             finally:
                 w.close()
                 for h in list(log.handlers):log.removeHandler(h);h.close()
+
+    def test_detail_refresh_keeps_visible_section_and_folds(self):
+        page,layout=scroll_page()
+        detail=DetailView();layout.addWidget(detail)
+        sections=[(str(i),"Section "+str(i),[("Current","Value "+str(j),"") for j in range(8)],True) for i in range(12)]
+        detail.render("old",sections);page.resize(650,350);page.show();self.app.processEvents()
+        detail.expanded["0"]=False
+        detail.render("old2",sections);self.app.processEvents()
+        bar=page.verticalScrollBar();self.assertGreater(bar.maximum(),0);bar.setValue(bar.maximum()//2)
+        anchor=detail.scroll_anchor(page);pos=bar.value()
+        self.assertIsNotNone(anchor)
+        changed=list(sections);changed[1]=("1","Section 1",[("Current","Updated "+str(j),"") for j in range(16)],True)
+        detail.render("new",changed);self.app.processEvents()
+        detail.restore_anchor(page,anchor,pos);self.app.processEvents()
+        self.assertEqual(detail.scroll_anchor(page)[0],anchor[0])
+        self.assertFalse(detail.expanded["0"])
+        page.close()
