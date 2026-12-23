@@ -93,6 +93,21 @@ class CalculatorUI(unittest.TestCase):
         self.accounts.apply_report(report(B,102,"Beta"));w.render_account();self.finish()
         self.assertEqual(self.calls,[100]);self.assertFalse(w.confirm_target.isEnabled())
         self.assertEqual(w.result_rows,[])
+    def test_role_explanation_tracks_official_selection(self):
+        w=self.w
+        w.reference_vehicles += [tank(20,**{"class":"heavyTank","game_tags":["role_HT_break"]}),
+            tank(21,tier=5,game_tags=[])]
+        w.refresh_calc_roles()
+        self.assertIn("all roles",w.calc_role_description.text().lower())
+        w.calc_role.setCurrentIndex(w.calc_role.findData("role_LT_scout"))
+        self.assertIn("concealment",w.calc_role_description.text())
+        w.calc_role.setCurrentIndex(w.calc_role.findData("class-only"))
+        self.assertIn("no verified individual role",w.calc_role_description.text())
+        w.calc_class.setCurrentText("Heavy Tank")
+        w.calc_role.setCurrentIndex(w.calc_role.findData("role_HT_break"))
+        self.assertIn("spearhead",w.calc_role_description.text())
+        w.by_tank.setChecked(True)
+        self.assertTrue(w.calc_role_description.parentWidget().isHidden())
     def test_no_weight_controls(self):
         self.assertFalse(hasattr(self.w,"profile_store"))
         self.assertFalse(hasattr(self.w,"profile_picker"))

@@ -129,7 +129,12 @@ class SearchDropdown(QPushButton):
 
     def set_options(self, options):
         """Feed already-eligible (display name, ID) pairs from the active filters."""
-        self._options = list(options)
+        options=list(options)
+        # Stable catalogue/garage lists need no Qt item destruction or rebuild.
+        if options==self._options:
+            if self._selected is None:self.setText(self.placeholder)
+            return
+        self._options = options
         if self._selected is not None and not any(data == self._selected for _, data in self._options):
             self._selected = None
             self.setText(self.placeholder)

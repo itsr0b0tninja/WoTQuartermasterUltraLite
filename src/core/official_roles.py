@@ -37,3 +37,42 @@ def eligible_vehicles(cache,*,vehicle_class=None,role_tag=None,nation=None,tiers
         if vehicle_class is not None and role.vehicle_class!=vehicle_class:continue
         if role_tag is not None and not (role.status=="verified" and role.tag==role_tag):continue
         yield tank,role
+
+# Explanatory playstyle guidance, never used by the ranking engine.
+# Based on the official vehicle-types guide and 2.4 light-tank role update:
+# https://worldoftanks.eu/en/content/guide/game-mechanics-and-achievements/vehicle-types-and-functions/
+# https://worldoftanks.eu/en/news/general-news/2-4-lt-roles-rebalance/
+# Tags remain the authoritative shared-database identifiers; not custom roles.
+ROLE_DESCRIPTIONS={
+    "role_LT_scout":"Spot for your team. Use concealment, view range and mobility to gather information; avoid trading shots with stronger tanks.",
+    "role_LT_support":"Combine mobility with stronger firepower. Help allies from the flank, relocate quickly and exploit brief damage opportunities.",
+    "role_LT_universal":"A versatile light tank. Alternate reconnaissance, supporting fire and flanking as the fight changes.",
+    "role_LT_wheeled":"Use speed and agility to scout actively, maintain distance and escape danger; avoid stationary fights.",
+    "role_MT_universal":"A versatile medium tank. Balance mobility, firepower and protection, switching between supporting, flanking and defending.",
+    "role_MT_sniper":"Use accuracy and ranged fire from safer positions. Avoid prolonged close-range trades where lighter protection is a disadvantage.",
+    "role_MT_assault":"Use stronger protection and firepower in closer engagements, supporting frontline allies and challenging enemy tanks.",
+    "role_MT_support":"Provide supporting or burst fire from favourable positions. Strike distracted opponents and relocate rather than leading the assault.",
+    "role_HT_assault":"Fight on the frontline using armour and substantial firepower. Anchor positions and trade carefully at close range.",
+    "role_HT_break":"Use mobility together with protection to spearhead pushes, exploit openings and shift the attack when needed.",
+    "role_HT_universal":"A versatile heavy tank. Balance protection, gun performance and mobility to attack or defend as the situation requires.",
+    "role_HT_support":"Deliver heavy or concentrated fire while allies draw attention. Avoid absorbing sustained fire when protection is limited.",
+    "role_ATSPG_sniper":"Fight from concealed or distant firing positions. Use accurate, penetrating fire and avoid exposure at close range.",
+    "role_ATSPG_assault":"Use strong frontal protection and a powerful gun to support close-range advances and hold important lanes.",
+    "role_ATSPG_support":"Support allied advances with powerful or burst fire from safer positions; use cover during reloads and avoid unnecessary exposure.",
+    "role_ATSPG_universal":"A versatile tank destroyer. Balance firepower, mobility and protection to support allies from different positions.",
+    "role_SPG":"Provide indirect fire from protected positions, disrupting enemy concentrations and supporting allies across the battlefield.",
+}
+CLASS_DESCRIPTIONS={
+    "Light Tank":"Mobile reconnaissance and flank support; individual light tanks vary in scouting and firepower.",
+    "Medium Tank":"Flexible vehicles combining mobility and firepower, with different protection and engagement range.",
+    "Heavy Tank":"Frontline combat and support, with different balances of protection, movement and damage.",
+    "Tank Destroyer":"Firepower-focused vehicles ranging from concealed snipers to armoured frontline support.",
+    "SPG":"Indirect fire support from protected positions.",
+}
+
+def role_description(vehicle_class,tag):
+    if tag=="all":
+        return CLASS_DESCRIPTIONS.get(vehicle_class,"Class description unavailable.")+" Select a specific role for its playstyle; all roles are included in this filter."
+    if tag=="class-only":
+        return CLASS_DESCRIPTIONS.get(vehicle_class,"Class description unavailable.")+" These lower-tier vehicles have no verified individual role tag in the database."
+    return ROLE_DESCRIPTIONS.get(tag,"No playstyle explanation is available for this official role yet.")

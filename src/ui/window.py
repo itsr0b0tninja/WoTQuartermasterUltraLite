@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFormLayout, 
 
 from ..core.foundation import (DEFAULTS, MAX_NUMBER, POLICIES, VERSION,
                                 PRIORITY_SECONDS, GENERAL_SECONDS, rules)
-from ..core.official_roles import CLASSES, resolve
+from ..core.official_roles import CLASSES, resolve, role_description
 from ..core.ranking import RankingSearch, candidates, role_options, vehicle_row, slug
 from ..core.statistics_cache import StatisticsCache
 from ..core.tomato_browser import PublicBrowser
@@ -22,7 +22,10 @@ from ..core.progression import ProgressionService,RouteEvidence,write_checklist
 from ..core.progress import ProgressAdvice, current_tank, latest_objective, objective_text, brief_step
 from ..core.affordability import AccountEvidence
 from .widgets import STYLE, SearchDropdown, label, panel, scroll_page, DetailView, tone, primary, table_style
+from .sync_refresh import account_render_inputs
 from .presentation import route_sections, objective_meter, advice_sections, crew_sections, configuration_sections
+
+_UNSET=object()
 
 PAGES = ("Progress", "Research Path", "Calculator", "Tank Setup", "Settings")
 
@@ -44,6 +47,11 @@ class Window(QMainWindow):
         super().__init__()
         self.settings, self.logger, self.accounts = settings, logger, accounts
         self.connector = connector
+        self.connector_executor=ThreadPoolExecutor(max_workers=1) if connector is not None else None
+        self.connector_future=None;self.connector_context=None
+        self.connector_finish_timer=QTimer(self);self.connector_finish_timer.setInterval(50)
+        self.connector_finish_timer.timeout.connect(self.finish_connector_poll)
+        self.last_render_inputs=None;self.last_render_time=0.;self.last_connector_controls=None
         self.updates=None
         self.controls = {}
         self.reference_cache = None
@@ -148,10 +156,10 @@ class Window(QMainWindow):
         self.render_account()
         if self.connector is not None:self.render_connector()
 
-    def refresh_connector_priority(self):
+    def refresh_connector_priority(self,state=_UNSET):
         c=self.connector
         if c is None or not c.ready():return
-        state=self.accounts.view() or {}
+        state=(self.accounts.view() if state is _UNSET else state) or {}
         progression=state.get("progression") or {}
         target=progression.get("target") or {}
         route=progression.get("route") or []
@@ -169,28 +177,55 @@ class Window(QMainWindow):
             crew=list(dict.fromkeys(crew+[i for i in pr.get("roster_ids") or [] if str(i) not in known]))[:32]
         c.set_priority(tank_ids=ids,crew_ids=crew,item_ids=list(dict.fromkeys(([step["item_id"]] if type(step.get("item_id")) is int else [])+self.advice_watch+self.setup_watch+[r["item_id"] for r in route if type(r.get("item_id")) is int]))[:64],watch_roster=self.crew_roster_watch or self.setup_roster_watch)
 
-    def render_connector(self):
+    def render_connector(self,state=_UNSET,*,priority=True):
         c=self.connector
         if c is None:return
-        state=self.accounts.view()
+        if state is _UNSET:state=self.accounts.view()
         stamp=datetime.fromtimestamp(state["last_sync"], timezone.utc).strftime("%d %b %Y %H:%M UTC") if state else "never"
-        self.connection_header.setText(c.status+"\nLast sync: "+stamp)
+        header=c.status+"\nLast sync: "+stamp
+        if self.connection_header.text()!=header:self.connection_header.setText(header)
         tone(self.connection_header,"success" if state and state["live"] else "cached" if state else "warning")
-        self.sync_button.setEnabled(c.ready() and c.manual is None)
-        self.connector_region.setEnabled(not self.accounts.connected)
+        controls=(c.ready(),c.manual is None,self.accounts.connected)
+        if controls!=self.last_connector_controls:
+            self.sync_button.setEnabled(controls[0] and controls[1])
+            self.connector_region.setEnabled(not controls[2])
+            self.last_connector_controls=controls
+            if self.updates:self.updates.render()
         note=c.status+("\n"+c.note if c.note else "")
         if c.snapshot:
             note+="\nGame: "+c.snapshot["game_version"]+" • live compatibility not yet certified"
             incomplete=[k for k,v in c.snapshot["sections"].items() if v["status"]!="ok"]
             if incomplete:note+="\nPartial or unavailable: "+", ".join(sorted(incomplete))
-        self.connector_status.setText(note)
-        self.refresh_connector_priority()
-        if self.updates:self.updates.render()
+        if self.connector_status.text()!=note:self.connector_status.setText(note)
+        if priority:self.refresh_connector_priority(state)
 
     def poll_connector(self):
-        if self.connector.poll():
-            self.render_account()
-            self.render_connector()
+        # One bounded read at a time; keep all Qt and account adoption on the
+        # owning thread, never run a parallel or overlapping connector poll.
+        if self.connector_future is not None or self.setup_close_pending:return
+        self.connector_context=self.connector.read_context()
+        self.connector_future=self.connector_executor.submit(self.connector.prepare,self.connector_context)
+        self.connector_finish_timer.start()
+
+    def finish_connector_poll(self):
+        future=self.connector_future
+        if future is None or not future.done():return
+        self.connector_future=None;self.connector_finish_timer.stop()
+        try:prepared=future.result()
+        except Exception:
+            self.logger.exception("CONNECTOR_READ_FAILED");prepared=("invalid",)
+        if not self.connector.poll(prepared,self.connector_context):return
+        try:state=self.accounts.view()
+        except (ValueError,OSError,sqlite3.Error):
+            self.render_account();return
+        patch=self.reference_cache.reference.active["game_version"] if self.reference_cache and hasattr(self.reference_cache,"reference") else None
+        inputs=account_render_inputs(state,self.accounts.connected,patch)
+        # A bounded periodic check maintains cache-expiry/evidence handling
+        # even if the live values are completely unchanged.
+        due=time.monotonic()-self.last_render_time>=GENERAL_SECONDS
+        if inputs!=self.last_render_inputs or due:
+            self.render_account(state)
+        self.render_connector(state,priority=False)
 
     def change_connector_region(self):
         region=self.connector_region.currentData()
@@ -207,12 +242,12 @@ class Window(QMainWindow):
         except (ValueError,OSError):self.statusBar().showMessage("Manual sync could not be requested.")
         self.render_connector()
 
-    def render_account(self):
+    def render_account(self,state=_UNSET):
         """Reload the shared header and saved route stub after every profile change."""
         if self.accounts is None:
             return
         try:
-            state = self.accounts.view()
+            if state is _UNSET:state=self.accounts.view()
             summaries = self.accounts.summaries()
         except (ValueError, OSError, sqlite3.Error):
             self.statusBar().showMessage("Account storage unavailable; saved data retained.")
@@ -223,6 +258,8 @@ class Window(QMainWindow):
             self.clear_account_view()
             self.set_garage(None)
             return
+        patch=self.reference_cache.reference.active["game_version"] if self.reference_cache and hasattr(self.reference_cache,"reference") else None
+        self.last_render_inputs=account_render_inputs(state,self.accounts.connected,patch);self.last_render_time=time.monotonic()
         self.account_selector.blockSignals(True)
         options = []
         for row in summaries:
@@ -264,13 +301,13 @@ class Window(QMainWindow):
         tone(self.connection_header,"success" if state["live"] else "cached")
         self.statusBar().showMessage(self.settings.warning or ("Connected account" if state["live"] else "Cached account selected • live sync not available"))
         if not state.get("progression"):self.clear_account_view()
-        self.set_garage(state["sections"].get("garage"))
         membership=state["sections"].get("ownership")
         garage=state["sections"].get("garage")
         if membership and garage and isinstance(garage["data"],dict) and isinstance(garage["data"].get("rows"),list) and membership["synced_at"]>=garage["synced_at"]:
             ids=set(membership["data"]["inventory_ids"])
             self.garage_ids={r["tank_id"] for r in garage["data"]["rows"] if r["inventory_id"] in ids}
             self.refresh_setup_tanks()
+        else:self.set_garage(garage)
         progression = state["progression"]
         if progression:
             target_id=progression["target"].get("tank_id")
@@ -283,14 +320,15 @@ class Window(QMainWindow):
             role=progression["target"].get("role") or progression["target"].get("official_role") or progression["target"].get("vehicle_class")
             self.target_tank.setText("Target tank: "+title+(" · "+role if role else ""))
             self.render_route(state)
-        self.refresh_progress_crew(state)
-        if progression:self.render_advice(self.accounts.view())
+        if self.refresh_progress_crew(state):
+            state=self.accounts.view()
+            self.last_render_inputs=account_render_inputs(state,self.accounts.connected,patch)
+        if progression:self.render_advice(state)
         self.refresh_setup_evidence(state)
-        state=self.accounts.view()
         self.request_progress_evidence(state)
         self.request_route(state)
         self.request_advice(state)
-        self.refresh_connector_priority()
+        self.refresh_connector_priority(state)
 
     def progress_demand_context(self,state):
         if not state or not state.get("progression") or not self.setup_service or not getattr(self.setup_service,"statistics",None):return None,[]
@@ -713,13 +751,21 @@ class Window(QMainWindow):
             field.setMinimumWidth(120)
         form.addWidget(label("Class"),0,0);form.addWidget(self.calc_class,0,1)
         form.addWidget(label("Official role"),1,0);form.addWidget(self.calc_role,1,1)
+        explanation,details=panel("Role explanation")
+        explanation.setObjectName("subpanel")
+        self.calc_role_description=label("","muted")
+        self.calc_role_description.setAccessibleName("Selected official role playstyle")
+        details.addWidget(self.calc_role_description)
+        form.addWidget(explanation,2,0,1,2)
+        self.by_role.toggled.connect(explanation.setVisible)
+        self.calc_role.currentIndexChanged.connect(self.refresh_role_description)
         self.nation = SearchDropdown("All nations")
-        self.nation.setEnabled(False);form.addWidget(label("Nation"),2,0);form.addWidget(self.nation,2,1)
+        self.nation.setEnabled(False);form.addWidget(label("Nation"),3,0);form.addWidget(self.nation,3,1)
         tiers = QWidget();tier_layout = QGridLayout(tiers)
         tier_layout.setContentsMargins(0,0,0,0);self.tiers = {}
         for i,name in enumerate(("I","II","III","IV","V","VI","VII","VIII","IX","X","XI"),1):
             check=QCheckBox(name);check.setChecked(i>=6);self.tiers[i]=check;tier_layout.addWidget(check,(i-1)//4,(i-1)%4)
-        form.addWidget(label("Tiers"),3,0);form.addWidget(tiers,3,1);self.calc_modes.addWidget(role_page)
+        form.addWidget(label("Tiers"),4,0);form.addWidget(tiers,4,1);self.calc_modes.addWidget(role_page)
         tank_page=QWidget();tank_form=QFormLayout(tank_page)
         self.calc_tank=SearchDropdown("Tank database unavailable");self.calc_tank.setEnabled(False)
         tank_form.addRow("Tank",self.calc_tank);self.calc_modes.addWidget(tank_page)
@@ -766,6 +812,10 @@ class Window(QMainWindow):
             self.calc_role.addItem(name,tag)
         self.calc_role.setCurrentIndex(max(0,self.calc_role.findData(old)))
         self.calc_role.blockSignals(False)
+        self.refresh_role_description()
+
+    def refresh_role_description(self,*_):
+        self.calc_role_description.setText(role_description(self.calc_class.currentText(),self.calc_role.currentData()))
 
     def rank_generation(self):
         if self.reference_cache is None or not hasattr(self.reference_cache,"identity"):
@@ -1003,6 +1053,7 @@ class Window(QMainWindow):
             self.route_crew.setText("")
             return
         source=next((x.get("crew_source_tank_id",x.get("tank_id")) for x in route if isinstance(x,dict) and type(x.get("crew_source_tank_id",x.get("tank_id"))) is int and x.get("crew_source_tank_id",x.get("tank_id"))!=tid),t.get("crew_source") or tid)
+        binding_changed=False
         try:
             e=RouteEvidence(state,self.reference_cache.reference.active["game_version"])
             current=current_tank(state,e)
@@ -1015,8 +1066,9 @@ class Window(QMainWindow):
                 self.progress_crew_token=token;self.progress_crew_plan=plan
                 if e.live and (route or (e.vehicle(tid) or {}).get("inventory_id")) and (source==tid or self.settings.values["crew_movement"]) and plan.get("binding") and plan["binding"]!=t.get("crew_binding"):
                     self.accounts.save_crew_binding(state["account_key"],t,plan["binding"])
+                    binding_changed=True
             plan=self.progress_crew_plan
-            if not plan:self.route_crew.setText("");return
+            if not plan:self.route_crew.setText("");return binding_changed
             self.progress_crew_watch=plan.get("watch_ids",[]);self.crew_roster_watch=plan.get("watch_roster",False)
             # Named selectable perks only. For transient crew, use the current
             # tank's own role; target-bound members keep their target plan.
@@ -1036,6 +1088,7 @@ class Window(QMainWindow):
         except (ValueError,KeyError,TypeError,OSError,sqlite3.Error):
             self.progress_crew_watch=[];self.crew_roster_watch=False;self.progress_crew_token=None;self.perk_advice=[]
             self.route_crew.setText("Crew plan unavailable; waiting for verified reference/account data.")
+        return binding_changed
 
     def setup_evidence(self,state):
         if not self.setup_service:return None
@@ -1360,5 +1413,7 @@ class Window(QMainWindow):
         self.setup_timer.stop()
         self.route_timer.stop()
         self.advice_timer.stop()
+        self.connector_finish_timer.stop()
+        if self.connector_executor:self.connector_executor.shutdown(wait=True,cancel_futures=True)
         self.service_executor.shutdown(wait=False,cancel_futures=True)
         super().closeEvent(event)

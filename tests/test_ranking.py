@@ -52,7 +52,7 @@ class ActualRankingFilters(unittest.TestCase):
         from pathlib import Path
         from src.core.qmpack import Pack
         from src.core.compatibility import projection
-        from src.core.official_roles import CLASSES
+        from src.core.official_roles import CLASSES, ROLE_DESCRIPTIONS, role_description
         fixture=os.environ.get("ULTRALITE_TEST_MANIFEST")
         if not fixture:self.skipTest("Official package fixture not supplied")
         p=Path(fixture);m=json.loads(p.read_text())
@@ -65,6 +65,8 @@ class ActualRankingFilters(unittest.TestCase):
             ids.extend(v["id"] for v in group)
             tagged=[]
             for _,tag in role_options(vehicles,cls)[1:]:
+                if tag!="class-only":self.assertIn(tag,ROLE_DESCRIPTIONS)
+                self.assertNotIn("No playstyle explanation",role_description(cls,tag))
                 tagged.extend(v["id"] for v in candidates(vehicles,cls,tag))
             self.assertEqual(sorted(tagged),sorted(v["id"] for v in group))
         self.assertEqual(sorted(ids),sorted(v["id"] for v in eligible))

@@ -321,7 +321,7 @@ class ConnectorClient:
         self.accounts=accounts;self.logger=logger;self.clock=clock
         self.status="Connector not configured" if self.region is None else "Waiting for connection"
         self.snapshot=None;self.last=None;self.retired=set();self.note=""
-        self._stamp=None;self.samples={};self.resource_stamp=None;self.sample_account=None
+        self._stamp=None;self.samples={};self.resource_stamp=None;self.sample_account=None;self.read_epoch=0
         self.priority={"tank_ids":[],"crew_ids":[],"item_ids":[],"watch_roster":False}
         self.request_at=0;self.manual=None
         self.expected_patch=None
@@ -330,7 +330,7 @@ class ConnectorClient:
         need(region in REGIONS,"Select actual game region")
         need(not self.accounts.connected,"Disconnect before changing connector region")
         atomic_json(self.owner_file,{"installation":self.token,"region":region})
-        self.region=region;self.snapshot=None;self.status="Waiting for connection";self._stamp=None
+        self.region=region;self.snapshot=None;self.status="Waiting for connection";self._stamp=None;self.read_epoch+=1
         self.last=None;self.retired.clear();self.samples.clear();self.resource_stamp=None;self.sample_account=None
 
     def config_bytes(self):
@@ -369,30 +369,32 @@ class ConnectorClient:
         self.note="Manual refresh requested"
 
     def _offline(self,status,connected=False):
-        changed=self.status!=status or self.accounts.live
+        changed=self.status!=status or self.accounts.live or self.accounts.connected!=connected
         self.status=status;self.snapshot=None;self.accounts.disconnect(connected=connected)
         self.manual=None;self.note="";self.request_at=0
         return changed
 
-    def poll(self):
-        """Read only new atomic snapshots, never refresh simulation/game state."""
-        now=self.clock()
-        if self.region is None:return self._offline("Connector not configured")
+    def read_context(self):
+        # Region changes/reset invalidate any in-flight disk read. Only the
+        # owner thread adopts snapshots or changes account/priority state.
+        registry=self.folder/"installed.json"
+        try:
+            st=registry.stat();registry_stamp=(st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_ino)
+        except OSError:registry_stamp=None
+        return (self.token,self.region,self._stamp,self.read_epoch,registry_stamp)
+
+    def prepare(self,context):
+        """Read and validate a snapshot without mutating connector/account state."""
+        token,region,prior_stamp,_,_=context
+        if region is None:return ("offline","Connector not configured")
         path=self.folder/"connector.json"
         try:
-            if not path.exists():
-                return self._offline("Waiting for connection")
+            if not path.exists():return ("offline","Waiting for connection")
             need(not unsafe(path),"Unsafe snapshot")
             st=path.stat();stamp=(st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_ino)
-            if stamp==self._stamp:
-                if self.snapshot and now-self.snapshot["heartbeat_at"]>MAX_AGE:return self._offline("Stale — cached")
-                if self.ready() and now-self.request_at>=10:self.send_request()
-                return False
+            if stamp==prior_stamp:return ("unchanged",)
             raw=bounded_read(path,MAX_BYTES);digest=hashlib.sha256(raw).hexdigest()
             payload=strict_json(raw)
-            # Without a managed installation require the bundled source
-            # version. Independent official connector updates may use a newer
-            # version, only if the approved manifest supports this protocol/app.
             registry=self.folder/"installed.json";expected=VERSION;patches=None
             if registry.exists() or unsafe(registry):
                 from .update_transport import asset,version
@@ -404,8 +406,28 @@ class ConnectorClient:
                     need(version(entry["min_app_version"])<=version(VERSION,True),"Connector requires a newer application")
                     expected=entry["version"];patches=entry["game_versions"]
                 else:need(isinstance(payload,dict) and payload.get("status")!="garage","Connector was removed")
-            s=validate_snapshot(payload,self.token,self.region,now,expected)
+            s=validate_snapshot(payload,token,region,self.clock(),expected)
             need(patches is None or s["game_version"] in patches,"Running connector patch differs from verified installation")
+            return ("snapshot",stamp,digest,s)
+        except (OSError,ValueError,TypeError,KeyError,OverflowError,RecursionError,sqlite3.Error):
+            return ("invalid",)
+
+    def poll(self,prepared=None,context=None):
+        """Adopt a validated snapshot on the owner thread; synchronous callers
+        can still poll directly. No game state is read or modified."""
+        now=self.clock()
+        if context is None:context=self.read_context()
+        if context!=self.read_context():return False
+        if prepared is None:prepared=self.prepare(context)
+        try:
+            if prepared[0]=="offline":return self._offline(prepared[1])
+            if prepared[0]=="unchanged":
+                if self.snapshot and now-self.snapshot["heartbeat_at"]>MAX_AGE:return self._offline("Stale — cached")
+                if self.ready() and now-self.request_at>=10:self.send_request()
+                return False
+            need(prepared[0]=="snapshot","Invalid connector snapshot")
+            _,stamp,digest,s=prepared
+            need(-5<=now-s["heartbeat_at"]<=MAX_AGE,"Stale connector heartbeat")
             sid,rev=s["session"],s["revision"]
             if self.last:
                 old_sid,old_rev,old_digest=self.last
@@ -419,9 +441,9 @@ class ConnectorClient:
                     need(sid not in self.retired and len(self.retired)<4096,"Retired connector session")
                     self.retired.add(old_sid)
             if s["status"]!="garage":
-                self._offline(STATUSES[s["status"]],connected=s["status"] in ("starting","outside_garage","waiting_for_sync"))
+                changed=self._offline(STATUSES[s["status"]],connected=s["status"] in ("starting","outside_garage","waiting_for_sync"))
                 self.last=(sid,rev,digest);self._stamp=stamp
-                return True
+                return changed
             key=account_key(s["region"],s["account"])
             identity=(sid,key)
             different=identity!=self.sample_account
