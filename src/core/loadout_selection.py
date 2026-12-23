@@ -4,6 +4,8 @@ import re
 from .configuration_rules import effect_vector,numeric,vehicle_filter
 
 ALIASES={
+ # Tomato.gg EU equipment icon rammer.webp = native Gun Rammer family.
+ "rammer":"tankRammer",
  "deluxeTurbocharger":"turbocharger","deluxeExtraHealthReserve":"extraHealthReserve",
  "deluxeImprovedRotationMechanism":"improvedRotationMechanism","deluxeImprovedSights":"improvedSights",
  "deluxeAdditionalInvisibilityDevice":"additionalInvisibilityDevice","deluxeStereoscope":"stereoscope",

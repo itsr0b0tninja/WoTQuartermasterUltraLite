@@ -80,6 +80,41 @@ class CostTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("ULTRALITE_TEST_MANIFEST"),"Official fixture not supplied")
 class ActualSetupTests(unittest.TestCase):
+    def test_tornrigg_public_replay(self):
+        from src.core.statistics_cache import StatisticsCache
+        from src.core.loadout_selection import family
+        # Observed EU Equipment (In-game), 23 Dec 2026, 5,413 players,
+        # 18,555 battles. Exact rendered image identifiers, not invented rows.
+        captured=[
+            (["aimingStabilizer","improvedVentilation","rammer"],27.94,1.06,5185),
+            (["aimingStabilizer","rammer","turbocharger"],7.51,-1.52,1393),
+            (["improvedVentilation","rammer","turbocharger"],4.22,-.13,783),
+            (["improvedSights","improvedVentilation","rammer"],3.13,-2.29,581),
+            (["coatedOptics","improvedVentilation","rammer"],2.73,-.19,506),
+            (["aimingStabilizer","modernizedTurbochargerRotationMechanism","rammer"],2.72,-.27,505),
+            (["improvedVentilation","modernizedTurbochargerRotationMechanism","rammer"],2.55,-1.56,473),
+            (["improvedVentilation","modernizedImprovedSightsEnhancedAimDrives","rammer"],1.77,1.09,328),
+            (["enhancedAimDrives","improvedVentilation","rammer"],1.66,-4.37,308),
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            manifest=Path(os.environ["ULTRALITE_TEST_MANIFEST"]);m=read_json(manifest)
+            ref=ReferenceDatabase(d);ref.install_local(manifest.parent/m["name"],m)
+            cache=CompatibilityCache(Database(d),ref);cache.ensure()
+            stats=StatisticsCache(d)
+            rows=[dict(items=items,item_keys=items,usage_pct=usage,adjusted_wr_pp=wr,battles=battles) for items,usage,wr,battles in captured]
+            stats.demand(65921,"loadouts",lambda *_:dict(tank_id=65921,region="EU",tables={"Equipment (In-game)":{"rows":rows}},crew=[],gaps=["Field Mods (In-game)","Consumables (In-game)","Crew Skills (Garage)"]))
+            result=SetupService(cache,stats).calculate(65921,"Best",DEFAULTS)
+            self.assertEqual(result["tank"]["name"],"Tornrigg")
+            self.assertIsNone(result["equipment_issue"])
+            self.assertEqual(result["equipment_preview_evidence"]["usage_pct"],27.94)
+            self.assertEqual(result["equipment_preview_evidence"]["adjusted_wr_pp"],1.06)
+            self.assertEqual({family(i) for i in result["equipment_preview"]},{"aimingStabilizer","improvedVentilation","tankRammer"})
+            self.assertEqual(len(result["equipment_preview"]),3)
+            from src.ui.presentation import configuration_sections
+            equipment=next(x for x in configuration_sections(result) if x[0]=="Equipment")
+            self.assertIn("27.94%",str(equipment))
+            self.assertNotIn("No build invented",str(equipment))
+
     def test_manticore(self):
         with tempfile.TemporaryDirectory() as d:
             manifest=Path(os.environ["ULTRALITE_TEST_MANIFEST"]);m=read_json(manifest)

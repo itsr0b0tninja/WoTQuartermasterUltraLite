@@ -35,6 +35,12 @@ class LoadoutTests(unittest.TestCase):
   self.assertTrue(choose_build({"rows":[r]},items,entries,{},{}, "equipment")[1])
   r["items"]=["Unknown equipment"]
   self.assertFalse(choose_build({"rows":[r]},items,entries,{},{}, "equipment")[1])
+ def test_tomato_rammer_icon_maps_to_native_family(self):
+  items=[item(1,"tankRammer_tier1","tankRammer",1.1)]
+  entries=[dict(slot=0,item_id=1,category="equipment",allowed=True)]
+  r=dict(row(["rammer"],27.94,1.06),item_keys=["rammer"])
+  self.assertEqual(choose_build({"rows":[r]},items,entries,{},{},"equipment")[1][0][0]["id"],1)
+  self.assertFalse(choose_build({"rows":[r]},items,[],{},{},"equipment")[1])
  def test_role_field_recommendation_without_statistics(self):
   from src.core.field_advice import recommend_fields
   from src.ui.presentation import field_sections
