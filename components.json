@@ -1,17 +1,17 @@
 {
   "schema": 1,
   "app": {
-    "version": "1.0.0",
-    "url": "https://github.com/itsr0b0tninja/WoTQuartermasterUltraLite/releases/download/v1.0.0/WoTQuartermasterUltraLite.exe",
-    "size": 50248156,
-    "sha256": "c7b2a383120a66cd619a0a3505ca6bce5e3b9aedb6955c06251099daf2009ddb"
+    "version": "1.1.0",
+    "url": "https://github.com/itsr0b0tninja/WoTQuartermasterUltraLite/releases/download/v1.1.0/WoTQuartermasterUltraLite.exe",
+    "size": 177715901,
+    "sha256": "b314d92cae6db0f1976959f769763994373231831b1f20bf98e6c750e4885c8f"
   },
   "connector": {
-    "version": "1.0.0",
-    "url": "https://github.com/itsr0b0tninja/WoTQuartermasterUltraLite/releases/download/v1.0.0/wot_quartermaster_ultralite_connector-1.0.0.wotmod",
+    "version": "1.1.0",
+    "url": "https://github.com/itsr0b0tninja/WoTQuartermasterUltraLite/releases/download/v1.1.0/wot_quartermaster_ultralite_connector-1.1.0.wotmod",
     "size": 55546,
-    "sha256": "62cb619a53fc2df677ebcf5411a5c77130d50da6b0c29014e924dc0fce185cd4",
-    "min_app_version": "1.0.0",
+    "sha256": "cb2c0dec3f4260360c488da05a869f76d3541785aed7b8c1f7f7374bf31bac26",
+    "min_app_version": "1.1.0",
     "protocol": 1,
     "game_versions": [
       "2.4.2.2"
