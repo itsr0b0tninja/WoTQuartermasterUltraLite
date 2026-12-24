@@ -1,0 +1,82 @@
+name: Publish accepted UltraLite v1.1.0
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/publish-v1.1.0.yml'
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Release v1.1.0 (owner authorised)'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: ultralite-v1-1-0-release
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ACCEPTANCE_RUN: '51335603870'
+      ACCEPTED_SOURCE: f013593cc7b63182ac6b9a4203d5c14622236e07
+      ACCEPTED_ARTIFACT: '17664561087'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify accepted source and download exact successful artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$ACCEPTED_SOURCE" "$GITHUB_SHA"
+          git diff --exit-code "$ACCEPTED_SOURCE" "$GITHUB_SHA" -- src tests tools connector-ultralite requirements.txt
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ACCEPTANCE_RUN" | python -c 'import json,os,sys; x=json.load(sys.stdin); assert str(x["id"])==os.environ["ACCEPTANCE_RUN"] and x["head_sha"]==os.environ["ACCEPTED_SOURCE"] and x["status"]=="completed" and x["conclusion"]=="success"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ACCEPTED_ARTIFACT" | python -c 'import json,os,sys; x=json.load(sys.stdin); assert str(x["id"])==os.environ["ACCEPTED_ARTIFACT"] and x["name"]=="WoTQuartermasterUltraLite-1.1.0-windows-acceptance" and not x["expired"] and str(x["workflow_run"]["id"])==os.environ["ACCEPTANCE_RUN"] and x["workflow_run"]["head_sha"]==os.environ["ACCEPTED_SOURCE"]'
+          gh run download "$ACCEPTANCE_RUN" --name WoTQuartermasterUltraLite-1.1.0-windows-acceptance --dir release-assets
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+          python tools/component_manifest.py release-assets --app-version 1.1.0 --connector-version 1.1.0 --certified-game-patch 2.4.2.2 --output release-assets/components.json
+          python -c 'import json; prior=json.load(open("components.json")); assert prior["app"]["version"]=="1.0.0" and prior["connector"]["version"]=="1.0.0"; a=json.load(open("release-assets/acceptance-connector.json")); m=json.load(open("release-assets/components.json")); assert a["purpose"]=="acceptance" and a["app"]==m["app"] and a["connector"]==m["connector"]'
+          (cd release-assets && sha256sum WoTQuartermasterUltraLite.exe wot_quartermaster_ultralite_connector-1.1.0.wotmod components.json > SHA256SUMS.txt)
+          if gh release view v1.1.0 >/dev/null 2>&1; then echo 'Release already exists; refusing to overwrite'; exit 1; fi
+          if git ls-remote --exit-code --tags origin refs/tags/v1.1.0 >/dev/null; then echo 'Tag already exists; refusing to overwrite'; exit 1; fi
+      - name: Create draft, verify uploaded assets and publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/release-notes.txt" <<'EOF'
+          ## Quartermaster Ultra Lite v1.1.0
+          
+          - Official World of Tanks roles and Tomato.gg EU 30-day adjusted win-rate differential ranking for the 52–56% player group, with top ten results and 24-hour on-demand statistics caching.
+          - Measured equipment builds, role-focused module and field modification recommendations, destination tank crew planning and existing progression and spending policies.
+          - Redesigned five-tab desktop interface, role explanations and improved connector-driven refresh behaviour.
+          - Tornrigg equipment family matching corrected and confirmed working by the owner.
+          
+          ## Installation
+          Download the Windows executable and accompanying 1.1.0 connector. Use a fresh separate installation when moving from v1.0.0: the tank-selection design changed and old saved choices are not migrated. Existing v1.1.0 acceptance installations may retain their data and installed matching connector. The previous v1.0.0 release remains available.
+          
+          The release uses the exact executable and connector from successful acceptance run 51335603870, not a rebuild. Assets are SHA-256 verified. Connector game patch: 2.4.2.2, protocol 1. Six upper-tier light-tank field-modification trade-offs remain unresolved when no measured choice exists; unverified live observations are labelled in the application. Not every in-game scenario has been live-tested.
+          EOF
+          gh release create v1.1.0 --target "$ACCEPTED_SOURCE" --draft --title 'Quartermaster Ultra Lite v1.1.0' --notes-file "$RUNNER_TEMP/release-notes.txt" release-assets/WoTQuartermasterUltraLite.exe release-assets/wot_quartermaster_ultralite_connector-1.1.0.wotmod release-assets/components.json release-assets/SHA256SUMS.txt
+          mkdir "$RUNNER_TEMP/verified-assets"
+          gh release download v1.1.0 --dir "$RUNNER_TEMP/verified-assets" --pattern '*'
+          cmp release-assets/SHA256SUMS.txt "$RUNNER_TEMP/verified-assets/SHA256SUMS.txt"
+          (cd "$RUNNER_TEMP/verified-assets" && sha256sum -c SHA256SUMS.txt)
+          gh release edit v1.1.0 --draft=false --latest
+      - name: Activate verified update manifest and record official release
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          cp release-assets/components.json components.json
+          printf '\nOfficial v1.1.0 published: https://github.com/%s/releases/tag/v1.1.0; source %s; successful accepted Windows build run %s, artifact %s. Publication and uploaded SHA256 verification: https://github.com/%s/actions/runs/%s. Official manifest activated; v1.0.0 preserved. Owner confirmed Tornrigg equipment working and explicitly authorised publication. Fresh v1.0-to-v1.1 installation recommended. Remaining verification limitations recorded above. NEXT: normal use and owner-reported defects only.\n' "$GITHUB_REPOSITORY" "$ACCEPTED_SOURCE" "$ACCEPTANCE_RUN" "$ACCEPTED_ARTIFACT" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> CHECKPOINT.txt
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add components.json CHECKPOINT.txt
+          git commit -m 'Activate verified v1.1.0 update manifest and record release'
+          git push origin HEAD:main
